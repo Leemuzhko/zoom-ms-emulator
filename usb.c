@@ -1166,6 +1166,21 @@ static void midi_in_msg(c6x_sys *s, const uint8_t *m, int n)
     if (u->midilog) { fprintf(u->midilog, "%s\n", line); fflush(u->midilog); }
     if (n > 32) snprintf(line + 14 + 3 * 32, 32, " ... (%d B)", n);   /* console: short form */
     printf("MIDI %s\n", line);
+    /* Zoom SysEx 0x31 = set parameter: F0 52 <model> 31 <slot> <param> <v_hi> <v_lo> F7.
+       Feed the same B14 slots the firmware handler 0xC00AEB8C reads, so live
+       knob edits work inside full c6xboot, not only in c6xzdl. */
+    if (n >= 8 && m[0] == 0xF0 && m[1] == 0x52 && m[3] == 0x31 && m[n - 1] == 0xF7) {
+        uint32_t b14 = 0xC00EF748u;
+        uint8_t slot = m[4], param = m[5];
+        uint16_t val = (uint16_t)((m[6] << 7) | m[7]);   /* 14-bit */
+        if (slot < 6) {
+            mem_wr(&s->mem, b14 + 208, 4, 0x31);
+            mem_wr(&s->mem, b14 + 237, 4, slot);
+            mem_wr(&s->mem, b14 + 238, 4, param);
+            mem_wr(&s->mem, b14 + 240, 4, val);
+            ulog(s, "SYSEX 0x31 setparam slot=%u param=%u value=%u", slot, param, val);
+        }
+    }
 }
 
 static void midi_in_bytes(c6x_sys *s, const uint8_t *d, int n)

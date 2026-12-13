@@ -91,6 +91,7 @@
      -slot N             target slot 0..5 for -zdl (default 0)
      -fxid ID            optional: patch the ZDL header fxid (catalog id) before install
      -patch MS           install the ZDL at MS seconds (default: right after AIS load)
+     -setparam MS:SLOT:PARAM:VAL  set a ZDL knob at MS; SLOT 0..5, PARAM 0..8, VAL 0..100 (%)
      -staleicode [ADDR:LEN] stale instruction fetch after self-modifying code load (default C0300000:10000)
      -no-staleicode      disable the default stale-instruction model (A/B only)
      -bootflash          load AIS from the assembled flash at 0x40000 (host-side BIN/136 path)
@@ -144,6 +145,10 @@ static const char *g_staleicode = "C0300000:10000";
 static const char *g_zdl_file; static int g_zdl_slot; static int g_zdl_fxid = -1;
 static double g_zdl_patch_at = -1.0;
 static uint32_t g_zdl_entry, g_zdl_text_base, g_zdl_const_base, g_zdl_ctx;
+static char g_zdl_name[16];
+/* -setparam: host-side knob edit inside full c6xboot */
+typedef struct { uint64_t at; uint32_t slot, param, bits; int done; } setparam_t;
+static setparam_t g_setparams[64]; static int g_nsetparams;
 static uint32_t g_zdl_slot_addr, g_zdl_par, g_zdl_onbits;
 static int g_zdl_installed;
 
@@ -320,9 +325,22 @@ static void install_zdl(c6x_sys *s)
     g_zdl_text_base = base; g_zdl_const_base = cst;
     g_zdl_slot_addr = slot_addr;
     g_zdl_installed = 1;
+    /* The OS keeps the patch-effect name at 0xC009BF58 + 44*slot. The first
+       word is the on/off flag, the second packs fxid/gid and the next words
+       are the knob labels. Replace the fxid with our ZDL's header fxid so the
+       Play view shows the new effect instead of the stock one. */
+    uint32_t pe = 0xC009BF58u + 44u * (uint32_t)g_zdl_slot;
+    uint32_t hdr_fxid = (uint32_t)buf[76 + 4];
+    uint32_t w = mem_rd(&s->mem, pe + 4, 4);
+    mem_wr(&s->mem, pe + 4, 4, (w & ~0xFFu) | (hdr_fxid & 0xFFu));
+    /* Keep a host-side name for the report; the on-screen glyphs come from the
+       ZDL's picture in the overlay, which we do not patch here. */
+    const char *nm = fn->name + 4; if (!*nm) nm = "ZDL";
+    snprintf(g_zdl_name, sizeof g_zdl_name, "%-8.8s", nm);
     fprintf(stderr, "ZDLINSTALL: file %s slot %d %s @ %08X (was %08X), base %08X const %08X, "
-            "relocs %d/%d bad, table unchanged\n",
-            g_zdl_file, g_zdl_slot, fn->name, g_zdl_entry, stock, base, cst, z.nrel, z.nrel_bad);
+            "name %.8s fxid=%u, relocs %d/%d bad, table unchanged\n",
+            g_zdl_file, g_zdl_slot, fn->name, g_zdl_entry, stock, base, cst,
+            g_zdl_name, hdr_fxid, z.nrel, z.nrel_bad);
     free(buf);
 }
 
@@ -470,6 +488,15 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-slot") && i + 1 < argc) {
             g_zdl_slot = (int)strtol(argv[++i], NULL, 0);
             if (g_zdl_slot < 0 || g_zdl_slot > 5) { fprintf(stderr, "-slot must be 0..5\n"); return 1; }
+        }
+        else if (!strcmp(a, "-setparam") && i + 1 < argc && g_nsetparams < 64) {
+            double ms; unsigned sl, pa, va;
+            if (sscanf(argv[++i], "%lf:%u:%u:%u", &ms, &sl, &pa, &va) == 4 && sl < 6 && pa < 9) {
+                float f = (float)va / 100.0f; uint32_t bits; memcpy(&bits, &f, 4);
+                g_setparams[g_nsetparams].at = MS(ms * 1000);
+                g_setparams[g_nsetparams].slot = sl; g_setparams[g_nsetparams].param = pa;
+                g_setparams[g_nsetparams].bits = bits; g_nsetparams++;
+            } else fprintf(stderr, "-setparam: expected MS:SLOT:PARAM:VAL (0..5,0..8,0..100)\n");
         }
         else if (!strcmp(a, "-fxid") && i + 1 < argc) g_zdl_fxid = (int)strtol(argv[++i], NULL, 0);
         else if (!strcmp(a, "-patch") && i + 1 < argc) g_zdl_patch_at = atof(argv[++i]);
@@ -925,6 +952,18 @@ int main(int argc, char **argv)
         if (s->cpu.trace && cpu_now(&s->cpu) >= trace_from + trace_len) { s->cpu.trace = 0; fclose(s->cpu.tracef); s->cpu.tracef = NULL; trace_from = ~0ULL; }
         if (g_zdl_file && g_zdl_patch_at > 0 && !g_zdl_installed && cpu_now(&s->cpu) >= MS(g_zdl_patch_at * 1000))
             install_zdl(s);
+        for (int k = 0; k < g_nsetparams; k++) {
+            setparam_t *q = &g_setparams[k];
+            if (!q->done && cpu_now(&s->cpu) >= q->at) {
+                uint32_t ctx = mem_rd(&s->mem, 0xC00EE430u + 12u * q->slot, 4);
+                uint32_t par = (ctx >= 0x11F00000u && ctx < 0x11F08000u) ? ctx : 0x11F03000u + 212u * q->slot;
+                mem_wr(&s->mem, par + 4u * (q->param + 1u), 4, q->bits);
+                q->done = 1;
+                fprintf(stderr, "SETPARAM: %.3f s slot=%u param=%u value=%.3f @ %08X\n",
+                        (double)cpu_now(&s->cpu) / (double)s->cpu_hz, q->slot, q->param,
+                        (double)q->bits / (double)0x3F800000u, par + 4u * (q->param + 1u));
+            }
+        }
         for (int k = 0; k < nsnaps; k++)
             if (snaps[k].at && cpu_now(&s->cpu) >= snaps[k].at) { sys_lcd_dump_png(s, snaps[k].file, 3); snaps[k].at = 0; }
         for (int k = 0; k < nfbs; k++)
