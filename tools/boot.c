@@ -294,7 +294,7 @@ static void install_zdl(c6x_sys *s)
     uint8_t *buf = (uint8_t *)malloc((size_t)len);
     if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) { fclose(f); free(buf); fprintf(stderr, "-zdl: read failed\n"); return; }
     fclose(f);
-    if (g_zdl_fxid >= 0 && len > 76) buf[76 - 16 + 4] = (uint8_t)g_zdl_fxid;
+    if (g_zdl_fxid >= 0 && len > 66) { buf[64] = (uint8_t)g_zdl_fxid; buf[65] = (uint8_t)((unsigned)g_zdl_fxid >> 8); }
 
     uint32_t slot_addr = 0xC00EE930u + 4u * (uint32_t)g_zdl_slot;
     uint32_t stock = mem_rd(&s->mem, slot_addr, 4);
@@ -320,6 +320,10 @@ static void install_zdl(c6x_sys *s)
     zdl_info z;
     int r = zdl_load(&s->mem, buf, (uint32_t)len, base, cst, 0xC0011000u, &z);
     if (r) { fprintf(stderr, "-zdl: zdl_load final failed %d\n", r); free(buf); return; }
+    /* Our code was just written into a region the default stale-I model arms.
+       Invalidate it the same way the real boot ROM does after a code copy. */
+    mem_stale_clear(&s->mem);
+    if (s->cpu.cache) cache_invalidate_all(s->cpu.cache);
     const zdl_sym *fn = zdl_audio_func(&z);
     g_zdl_entry = zdl_map(&z, fn->value);
     g_zdl_text_base = base; g_zdl_const_base = cst;
@@ -330,12 +334,13 @@ static void install_zdl(c6x_sys *s)
        are the knob labels. Replace the fxid with our ZDL's header fxid so the
        Play view shows the new effect instead of the stock one. */
     uint32_t pe = 0xC009BF58u + 44u * (uint32_t)g_zdl_slot;
-    uint32_t hdr_fxid = (uint32_t)buf[76 + 4];
+    uint32_t hdr_fxid = (uint32_t)buf[64] | ((uint32_t)buf[65] << 8);
     uint32_t w = mem_rd(&s->mem, pe + 4, 4);
     mem_wr(&s->mem, pe + 4, 4, (w & ~0xFFu) | (hdr_fxid & 0xFFu));
     /* Keep a host-side name for the report; the on-screen glyphs come from the
        ZDL's picture in the overlay, which we do not patch here. */
-    const char *nm = fn->name + 4; if (!*nm) nm = "ZDL";
+    const char *nm = g_zdl_file + strlen(g_zdl_file);
+    while (nm > g_zdl_file && nm[-1] != '/' && nm[-1] != '\\') nm--;
     snprintf(g_zdl_name, sizeof g_zdl_name, "%-8.8s", nm);
     fprintf(stderr, "ZDLINSTALL: file %s slot %d %s @ %08X (was %08X), base %08X const %08X, "
             "name %.8s fxid=%u, relocs %d/%d bad, table unchanged\n",
@@ -493,7 +498,7 @@ int main(int argc, char **argv)
             double ms; unsigned sl, pa, va;
             if (sscanf(argv[++i], "%lf:%u:%u:%u", &ms, &sl, &pa, &va) == 4 && sl < 6 && pa < 9) {
                 float f = (float)va / 100.0f; uint32_t bits; memcpy(&bits, &f, 4);
-                g_setparams[g_nsetparams].at = MS(ms * 1000);
+                g_setparams[g_nsetparams].at = (uint64_t)(ms * 1000.0); /* wall ms, converted at apply time */
                 g_setparams[g_nsetparams].slot = sl; g_setparams[g_nsetparams].param = pa;
                 g_setparams[g_nsetparams].bits = bits; g_nsetparams++;
             } else fprintf(stderr, "-setparam: expected MS:SLOT:PARAM:VAL (0..5,0..8,0..100)\n");
@@ -913,7 +918,7 @@ int main(int argc, char **argv)
     s->cpu.on_bp = on_bp;
     s->on_clock = on_clock;
     g_total = MS(secs * 1000);
-    if (g_zdl_file && g_zdl_patch_at <= 0) { g_zdl_patch_at = 3.0; }
+    if (g_zdl_file && g_zdl_patch_at <= 0) { g_zdl_patch_at = 3.5; }
     if (g_staleicode) {
         const char *colon = strchr(g_staleicode, ':');
         uint32_t lo = 0xC0300000u, len = 0x10000u;
@@ -950,18 +955,20 @@ int main(int argc, char **argv)
     while (cpu_now(&s->cpu) < g_total && !s->cpu.halted && !s->cpu.bp_hit) {
         if (cpu_now(&s->cpu) >= trace_from && !s->cpu.trace) { s->cpu.trace = 2; s->cpu.tracef = fopen("trace.txt", "w"); }
         if (s->cpu.trace && cpu_now(&s->cpu) >= trace_from + trace_len) { s->cpu.trace = 0; fclose(s->cpu.tracef); s->cpu.tracef = NULL; trace_from = ~0ULL; }
-        if (g_zdl_file && g_zdl_patch_at > 0 && !g_zdl_installed && cpu_now(&s->cpu) >= MS(g_zdl_patch_at * 1000))
+        if (g_zdl_file && g_zdl_patch_at > 0 && !g_zdl_installed && sys_wall(s) >= g_zdl_patch_at)
             install_zdl(s);
         for (int k = 0; k < g_nsetparams; k++) {
             setparam_t *q = &g_setparams[k];
-            if (!q->done && cpu_now(&s->cpu) >= q->at) {
-                uint32_t ctx = mem_rd(&s->mem, 0xC00EE430u + 12u * q->slot, 4);
-                uint32_t par = (ctx >= 0x11F00000u && ctx < 0x11F08000u) ? ctx : 0x11F03000u + 212u * q->slot;
-                mem_wr(&s->mem, par + 4u * (q->param + 1u), 4, q->bits);
+            if (!q->done && (uint64_t)(sys_wall(s) * 1000.0) >= q->at) {
+                uint32_t st = 0x11F03000u + 212u * q->slot;
+                /* ABI: ctx[0] = state pointer, ctx[1] = params table pointer. */
+                uint32_t par = mem_rd(&s->mem, st + 4, 4);
+                if (par < 0x11800000u || par >= 0xC0800000u) par = st + 8u;
+                mem_wr(&s->mem, par + 4u * q->param, 4, q->bits);
                 q->done = 1;
                 fprintf(stderr, "SETPARAM: %.3f s slot=%u param=%u value=%.3f @ %08X\n",
-                        (double)cpu_now(&s->cpu) / (double)s->cpu_hz, q->slot, q->param,
-                        (double)q->bits / (double)0x3F800000u, par + 4u * (q->param + 1u));
+                        sys_wall(s), q->slot, q->param,
+                        (double)q->bits / (double)0x3F800000u, par + 4u * q->param);
             }
         }
         for (int k = 0; k < nsnaps; k++)
