@@ -277,6 +277,10 @@ static void mmio_hist(void)
    then point the OS slot table at the audio function and mark params[0] on.
    This mirrors what the firmware's own Effect Manager does, but from the host
    so our ZDL can be tested without a custom CFW hook. */
+/* Host-side ZDL install into the running OS. The reliable path is an in-place
+   overlay: let the OS create its descriptor/ctx/params for the stock effect,
+   then overwrite that effect's code with our ZDL relocated to the SAME base.
+   The slot table and OS-side descriptor stay untouched and valid. */
 static void install_zdl(c6x_sys *s)
 {
     FILE *f = fopen(g_zdl_file, "rb");
@@ -285,39 +289,40 @@ static void install_zdl(c6x_sys *s)
     uint8_t *buf = (uint8_t *)malloc((size_t)len);
     if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) { fclose(f); free(buf); fprintf(stderr, "-zdl: read failed\n"); return; }
     fclose(f);
-    if (g_zdl_fxid >= 0 && len > 76) buf[76 - 16 + 4] = (uint8_t)g_zdl_fxid; /* header fxid byte */
-    zdl_info z;
-    /* Put text in a high SDRAM area that the release DU does not use; const in
-       another. These are host-side choices, not firmware-pool addresses. */
-    uint32_t text = 0xC0640000u, cst = 0xC05D0000u;
-    int r = zdl_load(&s->mem, buf, (uint32_t)len, text, cst, 0xC0011000u, &z);
-    if (r) { fprintf(stderr, "-zdl: zdl_load failed %d\n", r); free(buf); return; }
-    const zdl_sym *fn = zdl_audio_func(&z);
-    if (!fn) { fprintf(stderr, "-zdl: no audio function found\n"); free(buf); return; }
-    g_zdl_entry = zdl_map(&z, fn->value);
-    g_zdl_text_base = text; g_zdl_const_base = cst;
-    /* OS slot table: 0xC00EE930 + 4*slot. Empty slots contain the L2 stub. */
+    if (g_zdl_fxid >= 0 && len > 76) buf[76 - 16 + 4] = (uint8_t)g_zdl_fxid;
+
     uint32_t slot_addr = 0xC00EE930u + 4u * (uint32_t)g_zdl_slot;
+    uint32_t stock = mem_rd(&s->mem, slot_addr, 4);
+    if (stock < 0xC0000000u || stock >= 0xC0800000u) {
+        fprintf(stderr, "-zdl: slot %d has no loaded effect (table %08X); use -patch after the OS loads a preset\n",
+                g_zdl_slot, stock);
+        free(buf); return;
+    }
+
+    /* First pass at a scratch base just learns the audio-function offset. */
+    zdl_info probe;
+    if (zdl_load(&s->mem, buf, (uint32_t)len, 0xC0640000u, 0xC05D0000u, 0xC0011000u, &probe)) {
+        fprintf(stderr, "-zdl: zdl_load probe failed\n"); free(buf); return;
+    }
+    const zdl_sym *fn0 = zdl_audio_func(&probe);
+    if (!fn0) { fprintf(stderr, "-zdl: no audio function\n"); free(buf); return; }
+    uint32_t off = zdl_map(&probe, fn0->value) - 0xC0640000u;
+    uint32_t base = stock - off;              /* our function lands exactly on stock pointer */
+    uint32_t cst = 0xC05D0000u;
+
+    /* Second pass: relocate for the real base, overwriting the stock effect's
+       pool image. Keep 0xC00EE930[slot] and the OS descriptor unchanged. */
+    zdl_info z;
+    int r = zdl_load(&s->mem, buf, (uint32_t)len, base, cst, 0xC0011000u, &z);
+    if (r) { fprintf(stderr, "-zdl: zdl_load final failed %d\n", r); free(buf); return; }
+    const zdl_sym *fn = zdl_audio_func(&z);
+    g_zdl_entry = zdl_map(&z, fn->value);
+    g_zdl_text_base = base; g_zdl_const_base = cst;
     g_zdl_slot_addr = slot_addr;
-    mem_wr(&s->mem, slot_addr, 4, g_zdl_entry);
-    /* ctx pointer for this slot comes from 0xC00EE430 descriptors; params[0]
-       is the first float in ctx. Turn the effect on. */
-    /* Descriptor 0 at 0xC00EE430 starts with a pointer to ctx[0] (see the
-       slot table in FINDINGS). Read that pointer, not the descriptor itself. */
-    uint32_t desc = 0xC00EE430u + 12u * (uint32_t)g_zdl_slot;
-    g_zdl_ctx = mem_rd(&s->mem, desc, 4);
-    /* The L2 dispatcher passes A4=11F03000 to every slot; that is the real
-       ctx pointer. Probe from slot 0's observed call frame when available. */
-    uint32_t rt_ctx = 0x11F03000u + 0u * (uint32_t)g_zdl_slot;
-    uint32_t par = (g_zdl_ctx >= 0x11F00000u && g_zdl_ctx < 0x11F04000u) ? g_zdl_ctx : rt_ctx;
-    float one = 1.0f; uint32_t bits; memcpy(&bits, &one, 4);
-    g_zdl_par = par; g_zdl_onbits = bits;
-    mem_wr(&s->mem, par, 4, bits);
     g_zdl_installed = 1;
-    fprintf(stderr, "ZDLINSTALL: file %s slot %d func %s @ %08X text %08X const %08X ctx %08X, "
-            "table[%d] %08X, relocs %d/%d bad\n",
-            g_zdl_file, g_zdl_slot, fn->name, g_zdl_entry, text, cst, g_zdl_ctx,
-            g_zdl_slot, g_zdl_entry, z.nrel, z.nrel_bad);
+    fprintf(stderr, "ZDLINSTALL: file %s slot %d %s @ %08X (was %08X), base %08X const %08X, "
+            "relocs %d/%d bad, table unchanged\n",
+            g_zdl_file, g_zdl_slot, fn->name, g_zdl_entry, stock, base, cst, z.nrel, z.nrel_bad);
     free(buf);
 }
 
@@ -881,7 +886,7 @@ int main(int argc, char **argv)
     s->cpu.on_bp = on_bp;
     s->on_clock = on_clock;
     g_total = MS(secs * 1000);
-    if (g_zdl_file && g_zdl_patch_at <= 0) install_zdl(s);
+    if (g_zdl_file && g_zdl_patch_at <= 0) { g_zdl_patch_at = 3.0; }
     if (g_staleicode) {
         const char *colon = strchr(g_staleicode, ':');
         uint32_t lo = 0xC0300000u, len = 0x10000u;
@@ -920,14 +925,6 @@ int main(int argc, char **argv)
         if (s->cpu.trace && cpu_now(&s->cpu) >= trace_from + trace_len) { s->cpu.trace = 0; fclose(s->cpu.tracef); s->cpu.tracef = NULL; trace_from = ~0ULL; }
         if (g_zdl_file && g_zdl_patch_at > 0 && !g_zdl_installed && cpu_now(&s->cpu) >= MS(g_zdl_patch_at * 1000))
             install_zdl(s);
-        /* The OS rewrites the slot table when it loads its own preset. Keep our
-           host-installed entry authoritative for the diagnostic run. */
-        if (g_zdl_installed) {
-            if (g_zdl_slot_addr && mem_rd(&s->mem, g_zdl_slot_addr, 4) != g_zdl_entry)
-                mem_wr(&s->mem, g_zdl_slot_addr, 4, g_zdl_entry);
-            if (g_zdl_par && mem_rd(&s->mem, g_zdl_par, 4) != g_zdl_onbits)
-                mem_wr(&s->mem, g_zdl_par, 4, g_zdl_onbits);
-        }
         for (int k = 0; k < nsnaps; k++)
             if (snaps[k].at && cpu_now(&s->cpu) >= snaps[k].at) { sys_lcd_dump_png(s, snaps[k].file, 3); snaps[k].at = 0; }
         for (int k = 0; k < nfbs; k++)
