@@ -95,6 +95,8 @@
      -staleicode [ADDR:LEN] stale instruction fetch after self-modifying code load (default C0300000:10000)
      -no-staleicode      disable the default stale-instruction model (A/B only)
      -bootflash          load AIS from the assembled flash at 0x40000 (host-side BIN/136 path)
+     -eventcost N        optional: add N stall cycles per EVENT_POST call (diagnostic)
+     -edmacontend        optional: add 30% L2/SDRAM miss stall while EDMA is active
      -hwclose            hardware-close start (default): require SPIFMT writes, model boot-ROM residue
      -no-hwclose         disable the default hardware-close model (A/B only)
      -muxstrict          honor PINMUX7 CS ownership (LCD needs mux 8, flash needs 0/1)
@@ -140,6 +142,7 @@ static char g_otacheck_path[512]; static int g_otacheck_slot = -1;
 static int g_oc_warned;
 static const char *g_stwtrace;
 static const char *g_staleicode = "C0300000:10000";
+static uint32_t g_eventcost; static int g_edmacontend;
 
 /* -zdl: host-side install of one ZDL into the running OS */
 static const char *g_zdl_file; static int g_zdl_slot; static int g_zdl_fxid = -1;
@@ -506,6 +509,13 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-fxid") && i + 1 < argc) g_zdl_fxid = (int)strtol(argv[++i], NULL, 0);
         else if (!strcmp(a, "-patch") && i + 1 < argc) g_zdl_patch_at = atof(argv[++i]);
         else if (!strcmp(a, "-bootflash")) boot_flash = 1;
+        else if (!strcmp(a, "-eventcost") && i + 1 < argc) {
+            g_eventcost = (uint32_t)strtoul(argv[++i], NULL, 0);
+            s->event_cost_model = 1; s->event_cost_cycles = g_eventcost;
+        }
+        else if (!strcmp(a, "-edmacontend")) {
+            g_edmacontend = 1; s->cache.contention_model = 1;
+        }
         else if (!strcmp(a, "-hwclose")) hwclose = 1;
         else if (!strcmp(a, "-no-hwclose")) hwclose = 0;
         else if (!strcmp(a, "-muxstrict")) s->muxstrict = 1;
@@ -1004,6 +1014,10 @@ int main(int argc, char **argv)
            sys_wall(s), (unsigned long long)cpu_now(c), (unsigned long long)c->stall_total,
            (unsigned long long)c->packets, (unsigned long long)c->insns, c->pc, c->idle, c->halted, c->bp_hit);
     if (c->cache) cache_report(c->cache, stdout);
+    if (s->event_cost_model || g_edmacontend)
+        printf("MODEL: EVENT_POST=%llu event_stall=%llu, EDMA contention stall=%llu\n",
+               (unsigned long long)s->event_posts, (unsigned long long)s->event_stall,
+               (unsigned long long)c->cache->contention_stall);
     usb_report(s, stdout);
     usb_iso_wav_close(s);
     if (c->err[0]) printf("ERROR: %s\n", c->err);

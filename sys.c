@@ -38,6 +38,15 @@ static void intc_update(c6x_sys *s)
 
 static void sys_event(c6x_sys *s, int e)
 {
+    /* All BIOS event posts, including those from the firmware's EVENT_POST
+       function via the event-set registers, land here. */
+    s->event_posts++;
+    if (s->event_cost_model) {
+        uint32_t extra = s->event_cost_cycles;
+        s->event_stall += extra;
+        if (s->cpu.cache) { s->cpu.cache->stall += extra; s->cpu.cache->cycle = cpu_now(&s->cpu); }
+        s->cpu.stall_total += extra;
+    }
     if (s->evf)
         fprintf(s->evf, "%10llu %9.3f ms ev=%d pc=%08X\n",
                 (unsigned long long)cpu_now(&s->cpu), sys_wall(s) * 1000.0, e,
@@ -106,6 +115,8 @@ static void edma_transfer(c6x_sys *s, int ch)
         }
     }
     s->edma.transfers++;
+    if (s->cpu.cache) s->cpu.cache->edma_active = 1;
+    s->edma_active_cycles += acnt / 4u + 1u;
     uint32_t tcc = (opt >> 12) & 0x3F;
     if (final) {
         uint16_t link = (uint16_t)lnk;

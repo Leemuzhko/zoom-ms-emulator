@@ -39,6 +39,9 @@ typedef struct c6x_cache {
 
     uint64_t n_l1p, n_l1p_miss, n_l1d, n_l1d_miss, n_l2, n_l2_miss, n_l2_wb, n_mmio, stall;
     uint64_t n_dma_snoop;        /* EDMA writes that hit a line currently in L1D */
+    int edma_active;             /* EDMA transfer in flight (host sets from sys.c) */
+    int contention_model;        /* optional -edmacontend: add bus contention stall */
+    uint64_t contention_stall;   /* accumulated extra stall from contention */
 
     /* diagnostics (-cachelog): current PC / CPU cycle set by the caller */
     /* hardware-close start diagnostics, mirrored from c6x_sys for reports */

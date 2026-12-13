@@ -171,6 +171,11 @@ typedef struct c6x_sys {
     int ninq;
 
     uint64_t idle_cycles;         /* cycles spent in IDLE (fast-forwarded) */
+    uint64_t event_posts, event_stall;   /* EVENT_POST count + modelled UI/MMIO cost */
+    int event_cost_model;        /* -eventcost N: add N cycles per EVENT_POST */
+    uint32_t event_cost_cycles;
+    uint64_t edma_active_cycles;  /* cycles with an EDMA transfer pending */
+    uint64_t contention_stall;    /* extra L2/SDRAM stall under EDMA contention */
     uint32_t unknown_events[128];
     uint64_t next_event;
     c6x_cache cache;              /* timing model; attached to cpu.cache unless -nocache */

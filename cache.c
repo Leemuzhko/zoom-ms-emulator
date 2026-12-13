@@ -135,6 +135,13 @@ static uint32_t l2_access(c6x_cache *k, uint32_t a, int wr)
         if (k->l2_age[set][w] < 255) k->l2_age[set][w]++;
     k->l2_age[set][hit] = 0;
     if (wr) k->l2_dirty[set][hit] = 1;
+    if (k->contention_model && k->edma_active && stall) {
+        /* Optional -edmacontend: an L2/SDRAM miss while EDMA owns the bus
+           costs extra cycles. 30% of the miss is a conservative first model;
+           both this and the event cost are diagnostic only, off by default. */
+        uint32_t extra = (uint32_t)stall * 3 / 10;
+        stall += extra; k->contention_stall += extra;
+    }
     return stall;
 }
 
