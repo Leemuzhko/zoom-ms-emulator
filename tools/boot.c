@@ -91,7 +91,7 @@
      -slot N             target slot 0..5 for -zdl (default 0)
      -fxid ID            optional: patch the ZDL header fxid (catalog id) before install
      -patch MS           install the ZDL at MS seconds (default: right after AIS load)
-     -setparam MS:SLOT:PARAM:VAL  set a ZDL knob at MS; SLOT 0..5, PARAM 0..8, VAL 0..100 (%)
+     -setparam MS:SLOT:PARAM:VAL  set a ZDL knob at MS; SLOT 0..5, PARAM 0..9, VAL 0..100 (%)
      -staleicode [ADDR:LEN] stale instruction fetch after self-modifying code load (default C0300000:10000)
      -no-staleicode      disable the default stale-instruction model (A/B only)
      -bootflash          load AIS from the assembled flash at 0x40000 (host-side BIN/136 path)
@@ -496,12 +496,12 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "-setparam") && i + 1 < argc && g_nsetparams < 64) {
             double ms; unsigned sl, pa, va;
-            if (sscanf(argv[++i], "%lf:%u:%u:%u", &ms, &sl, &pa, &va) == 4 && sl < 6 && pa < 9) {
+            if (sscanf(argv[++i], "%lf:%u:%u:%u", &ms, &sl, &pa, &va) == 4 && sl < 6 && pa <= 9) {
                 float f = (float)va / 100.0f; uint32_t bits; memcpy(&bits, &f, 4);
                 g_setparams[g_nsetparams].at = (uint64_t)(ms * 1000.0); /* wall ms, converted at apply time */
                 g_setparams[g_nsetparams].slot = sl; g_setparams[g_nsetparams].param = pa;
                 g_setparams[g_nsetparams].bits = bits; g_nsetparams++;
-            } else fprintf(stderr, "-setparam: expected MS:SLOT:PARAM:VAL (0..5,0..8,0..100)\n");
+            } else fprintf(stderr, "-setparam: expected MS:SLOT:PARAM:VAL (0..5,0..9,0..100)\n");
         }
         else if (!strcmp(a, "-fxid") && i + 1 < argc) g_zdl_fxid = (int)strtol(argv[++i], NULL, 0);
         else if (!strcmp(a, "-patch") && i + 1 < argc) g_zdl_patch_at = atof(argv[++i]);
@@ -966,9 +966,9 @@ int main(int argc, char **argv)
                 if (par < 0x11800000u || par >= 0xC0800000u) par = st + 8u;
                 mem_wr(&s->mem, par + 4u * q->param, 4, q->bits);
                 q->done = 1;
+                float printed; memcpy(&printed, &q->bits, 4);
                 fprintf(stderr, "SETPARAM: %.3f s slot=%u param=%u value=%.3f @ %08X\n",
-                        sys_wall(s), q->slot, q->param,
-                        (double)q->bits / (double)0x3F800000u, par + 4u * q->param);
+                        sys_wall(s), q->slot, q->param, (double)printed, par + 4u * q->param);
             }
         }
         for (int k = 0; k < nsnaps; k++)
