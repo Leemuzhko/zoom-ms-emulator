@@ -9,7 +9,7 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe ;; esac
 mkdir -p build
 CORE="cpu.c exec.c decode.c mem.c ais.c cache.c"
 SYS="sys.c usb.c"
-"$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xboot$EXE tools/boot.c $CORE $SYS
+"$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xboot$EXE tools/boot.c zdl.c $CORE $SYS
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xzdl$EXE tools/zdlstand.c zdl.c elf.c $CORE $SYS
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xtest$EXE tools/ctest.c elf.c $CORE $SYS
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xdoom$EXE tools/doomrun.c elf.c $CORE $SYS
