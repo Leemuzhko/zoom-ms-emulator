@@ -232,6 +232,18 @@ uint32_t cache_fetch(c6x_cache *k, uint32_t a)
     if (line == k->last_fetch) return 0;
     k->last_fetch = line;
     int r = region(k, a);
+    if (r == R_EXT_UNCACHED && k->l1p_ext_always && k->l1p_lines) {
+        uint32_t idx = (line / L1P_LINE) % k->l1p_lines;
+        k->n_l1p++;
+        if (k->l1p_tag[idx] == (line | 1)) return 0;
+        k->l1p_tag[idx] = line | 1;
+        k->n_l1p_miss++;
+        /* 32-byte line over the 16-bit EMIF: the uncached read plus 15 more beats */
+        uint32_t s = (uint32_t)k->p_uncached + (uint32_t)(15.0 * k->cpu_mhz / k->emif_mhz + 0.5);
+        clog(k, "L1P_MISS_UNCACHED", a, s);
+        k->stall += s;
+        return s;
+    }
     if (r == R_EXT_UNCACHED) { k->stall += (uint32_t)k->p_uncached * 2; return (uint32_t)k->p_uncached * 2; }
     if (r != R_L2_SRAM && r != R_EXT_CACHED) return 0;
     k->n_l1p++;

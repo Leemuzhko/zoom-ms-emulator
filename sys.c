@@ -59,6 +59,9 @@ static void sys_event(c6x_sys *s, int e)
 
 void sys_raise_event(c6x_sys *s, int e) { sys_event(s, e); }
 
+static void spi0_dma_pump(c6x_sys *s);   /* SPI0 EDMA events 14 / 15 (deferred to the next sys_run slice) */
+static void spi1_dma_pump(c6x_sys *s);   /* SPI1 EDMA events 18 / 19 (G1 FOUR) */
+
 /* ---------------- EDMA3 ---------------- */
 #define EDMA_CC 0x01C00000u
 #define PARAM(n) (EDMA_CC + 0x4000u + 32u * (n))
@@ -94,6 +97,8 @@ static void edma_transfer(c6x_sys *s, int ch)
         fprintf(s->dmalf, "%10llu ch=%u opt=%08X src=%08X dst=%08X acnt=%u bcnt=%u ccnt=%u\n",
                 (unsigned long long)cpu_now(&s->cpu), ch, opt, src, dst, acnt, bcnt, ccnt);
     s->edma.events++;
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("C6X_EDMALOG") != NULL;
+      if (dbg) fprintf(stderr, "XFER %.3f ms ch=%u pc=%08X\n", sys_wall(s) * 1000.0, ch, s->cpu.cr[CR_PCE1]); }
     if (!acnt || !bcnt || !ccnt) {           /* null / exhausted set */
         s->edma.errors++;
         s->edma.emr |= 1u << ch;
@@ -167,12 +172,16 @@ static uint32_t edma_reg_read(c6x_sys *s, uint32_t off)
 
 static void edma_reg_write(c6x_sys *s, uint32_t off, uint32_t v)
 {
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("C6X_EDMALOG") != NULL;     /* local */
+      if (dbg)
+          fprintf(stderr, "EDMA %.3f ms off=%02X v=%08X ipr=%08X ier=%08X eer=%08X pc=%08X\n", sys_wall(s) * 1000.0, off, v,
+                  s->edma.ipr, s->edma.ier, s->edma.eer, s->cpu.cr[CR_PCE1]); }
     switch (off) {
     case 0x08: s->edma.er &= ~v; break;                 /* ECR */
     case 0x10: for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* ESR */
-    case 0x18: for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* CER (chain) */
+    case 0x18: if (!s->g3n_spi0) for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* CER: read-only on the chip (kept as a trigger on board ms only) */
     case 0x28: s->edma.eer &= ~v; break;                /* EECR */
-    case 0x30: s->edma.eer |= v; break;                 /* EESR */
+    case 0x30: s->edma.eer |= v; if (v & 0xC000u) spi0_dma_pump(s); if (v & 0xC0000u) spi1_dma_pump(s); break;   /* EESR */
     case 0x40: s->edma.ser &= ~v; break;                /* SECR */
     case 0x58: s->edma.ier &= ~v; break;                /* IECR */
     case 0x60: s->edma.ier |= v; edma_irq_eval(s); break; /* IESR */
@@ -444,6 +453,107 @@ static void lcd_byte(c6x_sys *s, uint8_t b, int data)
 
 static int gpio_bit(c6x_sys *s, int pin) { return (s->gpio_out[pin >> 5] >> (pin & 31)) & 1; }
 
+/* multi-display boards */
+static int lcd_unit_selected(c6x_sys *s)
+{
+    for (int u = 0; u < s->lcd_nunits; u++) {
+        int pin = s->lcd_unit_cs[u];
+        int out = !((R(0x01E26010u + 0x28u * (uint32_t)(pin >> 5)) >> (pin & 31)) & 1);   /* DIR bit 0 = output */
+        if (out && gpio_bit(s, pin) == 0) return u;
+    }
+    return -1;
+}
+
+static void lcd_park(c6x_sys *s)          /* the current unit's state into its slot */
+{
+    int u = s->lcd_cur;
+    memcpy(s->lcd_uvram[u], s->lcd_vram, sizeof s->lcd_vram);
+    s->lcd_ust[u][0] = s->lcd_page; s->lcd_ust[u][1] = s->lcd_col_hi; s->lcd_ust[u][2] = s->lcd_col_lo;
+}
+
+static void lcd_select_unit(c6x_sys *s, int u)
+{
+    if (u < 0 || u == s->lcd_cur) return;
+    lcd_park(s);
+    s->lcd_cur = u;
+    memcpy(s->lcd_vram, s->lcd_uvram[u], sizeof s->lcd_vram);
+    s->lcd_page = s->lcd_ust[u][0]; s->lcd_col_hi = s->lcd_ust[u][1]; s->lcd_col_lo = s->lcd_ust[u][2];
+}
+
+int sys_board_sdram_mb(const char *name)
+{
+    if (!strcmp(name, "ms") || !strcmp(name, "a3")) return 8;
+    if (!strcmp(name, "g3n")) return 16;
+    if (!strcmp(name, "g1four")) return 8;
+    return 0;
+}
+
+int sys_set_board(c6x_sys *s, const char *name)
+{
+    if (!sys_board_sdram_mb(name)) return -1;
+    snprintf(s->board, sizeof s->board, "%s", name);
+    if (!strcmp(name, "a3")) {                /* knobs on SPI1 through a mux, BODY GPIO 0..3, PICKUP 38/39 */
+        s->a3 = 1;
+        for (int k = 0; k < 8; k++) s->a3_knob[k] = 128;
+        s->gpio_in[0] |= 0xFu;                /* BODY: all contacts open (active low) */
+        s->gpio_in[1] = (s->gpio_in[1] & ~(3u << 6)) | (2u << 6);   /* PICKUP FLAT: GPIO38 = 0, 39 = 1 */
+    }
+    if (!strcmp(name, "g1four")) {            /* G1 FOUR / B1X FOUR: flash on SPI0 as G3n. Display 128 x 64 (SH1106-like: pages B0..B7,
+                                                 columns from 4) on SPI0 too, CS GPIO 91 low, D/C GPIO 92 (1 = data), reset 64: the MAIN's
+                                                 SPI0 words while GPIO 91 is low are AE, B0, 04, 10 ... (emulator result 2026-12-13).
+                                                 SPI1 carries another device with CS GPIO 90. */
+        s->g3n_spi0 = 1; s->spi1_lcd = 1;
+        s->lcd_cs_pin = 91; s->lcd_dc_pin = 92; s->hwclose = 0;
+        for (int k = 0; k < 5; k++) s->gpio_in[k] = 0xFFFFFFFFu;
+        s->gpio_in[0] &= ~((1u << 3) | (1u << 5));   /* G1FOUR.md: BOOT update only when GPIO 3 and 5 read 0 and others 1: keep 3 / 5 high */
+        s->gpio_in[0] |= (1u << 3) | (1u << 5);
+    }
+    if (!strcmp(name, "g3n")) {               /* three 128 x 32 on SPI0, CS 24/25/26, C/D 37, reset 66 */
+        s->lcd_nunits = 3; s->lcd_unit_pages = 4; s->g3n_spi0 = 1;
+        s->lcd_unit_cs[0] = 24; s->lcd_unit_cs[1] = 25; s->lcd_unit_cs[2] = 26;
+        s->lcd_cur = 0; s->lcd_cs_pin = -1; s->lcd_dc_pin = 37;
+        s->flash_size = 8 * 1024 * 1024;      /* Gn/docs/CORE.md: FS to 0x800000 */
+        s->flash = realloc(s->flash, s->flash_size);
+        memset(s->flash, 0xFF, s->flash_size);
+        for (int k = 0; k < 5; k++) s->gpio_in[k] = 0xFFFFFFFFu;   /* keys active low: all released (unqualified) */
+        s->gpio_in[1] &= ~(1u << (61 - 32));  /* GPIO 61 = 0: model strap read by C0157848; with 1 MAIN 2.20 shows
+                                                 "Preset Error! Model different." on the G3n dump (C6X_GPIOIN=61=1) */
+        s->gpio_in[0] &= ~(1u << 30);         /* GPIO 30 = 0: adapter accepted; 1 makes MAIN 2.20 show "Can't use this adapter.
+                                                 Please use AD-16." (C014E410) and halt in 1180A2E0 after 2 s */
+        s->hwclose = 0;                       /* the -hwclose LCD / SPI checks are MS-specific */
+        s->spi0_slow = 1;
+    }
+    {   /* C6X_GPIOIN="PIN=V,PIN=V" sets input levels after the board defaults (model straps, detect pins) */
+        const char *e = getenv("C6X_GPIOIN");
+        while (e && *e) {
+            char *end; int pin = (int)strtol(e, &end, 10), v = 1;
+            if (*end == '=') v = (int)strtol(end + 1, &end, 10);
+            if (pin >= 0 && pin < 160) {
+                if (v) s->gpio_in[pin >> 5] |= 1u << (pin & 31); else s->gpio_in[pin >> 5] &= ~(1u << (pin & 31));
+            }
+            e = *end ? end + 1 : end;
+        }
+    }
+    return 0;
+}
+
+int sys_screen(c6x_sys *s, uint8_t *pix, int maxpix, int *w, int *h)
+{
+    int n = s->lcd_nunits ? s->lcd_nunits : 1, rows = s->lcd_nunits ? s->lcd_unit_pages * 8 : 64, gap = 8;
+    int W = n * 128 + (n - 1) * gap, H = rows;
+    if (W * H > maxpix) return -1;
+    if (s->lcd_nunits) lcd_park(s);
+    memset(pix, 0, (size_t)(W * H));
+    for (int u = 0; u < n; u++) {
+        uint8_t (*v)[132] = s->lcd_nunits ? s->lcd_uvram[u] : s->lcd_vram;
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < 128; x++)
+                pix[y * W + u * (128 + gap) + x] = (v[y >> 3][4 + x] >> (y & 7)) & 1;   /* glass shows columns 4..131 */
+    }
+    *w = W; *h = H;
+    return 0;
+}
+
 /* ---------------- serial NOR flash (MX25L3233F) ---------------- */
 static uint8_t flash_byte(c6x_sys *s, uint8_t b)
 {
@@ -481,7 +591,10 @@ static uint8_t flash_byte(c6x_sys *s, uint8_t b)
     case 0x05:                                    /* RDSR; WIP may be stuck by fault */
         if (s->flash_fault & 2) return s->fl_status | 1;
         return s->fl_status;
-    case 0x9F: { static const uint8_t id[3] = { 0xC2, 0x20, 0x16 }; return id[(n - 1) % 3]; }
+    case 0x9F: {   /* Macronix, capacity byte = log2(size): 0x16 = 4 MiB, 0x17 = 8 MiB */
+        uint8_t cap = 0; for (uint32_t z = s->flash_size; z > 1; z >>= 1) cap++;
+        const uint8_t id[3] = { 0xC2, 0x20, cap };
+        return id[(n - 1) % 3]; }
     case 0x90: case 0xAB: return (n >= 4) ? ((n & 1) ? 0x15 : 0xC2) : 0xFF;
     case 0x03: case 0x0B:                          /* READ / FAST READ */
         if (n <= 3) { s->fl_addr = (s->fl_addr << 8) | b; return out; }
@@ -532,6 +645,11 @@ static uint8_t flash_byte(c6x_sys *s, uint8_t b)
 
 static void flash_end(c6x_sys *s)
 {
+    static int cmdlog = -1;                        /* C6X_FLASHCMDLOG=1 lists every command on stderr */
+    if (cmdlog < 0) cmdlog = getenv("C6X_FLASHCMDLOG") != NULL;
+    if (cmdlog && s->fl_n && s->fl_cmd != 0x05)
+        fprintf(stderr, "FLASHCMD %.3f ms cmd=%02X end=%06X bytes=%d pc=%08X\n", sys_wall(s) * 1000.0, s->fl_cmd,
+                s->fl_addr, s->fl_n, s->cpu.cr[CR_PCE1]);
     if (s->fl_n && (s->fl_cmd == 0x02 || s->fl_cmd == 0x20 || s->fl_cmd == 0x52 || s->fl_cmd == 0xD8 ||
                     s->fl_cmd == 0xC7 || s->fl_cmd == 0x60 || s->fl_cmd == 0x01))
     {
@@ -557,12 +675,23 @@ static void flash_end(c6x_sys *s)
 static void spi0_xfer(c6x_sys *s, uint32_t dat1)
 {
     uint8_t b = (uint8_t)dat1, rx = 0xFF;
-    int lcd_sel = s->lcd_cs_pin >= 0 && gpio_bit(s, s->lcd_cs_pin) == 0;
+    int lcd_sel = s->lcd_nunits ? lcd_unit_selected(s) >= 0 : (s->lcd_cs_pin >= 0 && gpio_bit(s, s->lcd_cs_pin) == 0);
     /* The flash CS pin is muxed: PINMUX7[31:28] = 1 is SPI0_SCS0 (flash on the bus), 8 is
        GPIO (the OS's LCD driver switches to 8 for every LCD byte and back to 1 for flash);
        0 is the reset value the bootloader reads flash with. */
     uint32_t cs_mux = R(0x01C1413C) >> 28;
-    int flash_sel = cs_mux == 0 || cs_mux == 1;
+    int flash_sel = cs_mux == 0 || cs_mux == 1 || (cs_mux == 8 && !lcd_sel && gpio_bit(s, 84) == 0);   /* CS by GPIO 84 (custom firmware) */
+    { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_SPISEL") != NULL;
+      if (dbg && s->g3n_spi0 && n < 6 && s->spi0_dma_writing) fprintf(stderr, "SELG out=%08X %08X %08X %08X dir=%08X %08X %08X spipc3=%08X dat1=%08X\n",
+          s->gpio_out[0], s->gpio_out[1], s->gpio_out[2], s->gpio_out[3], R(0x01E26010), R(0x01E26038), R(0x01E26060), R(0x01C41020), dat1);
+      if (dbg && s->g3n_spi0 && n < 40 && s->spi0_dma_writing) { n++;
+          fprintf(stderr, "SEL %.3f ms b=%02X lcdu=%d cs24-26=%d%d%d mux=%u pc3=%u g84=%u dc=%d\n", sys_wall(s) * 1000.0, b, lcd_unit_selected(s),
+                  gpio_bit(s, 24), gpio_bit(s, 25), gpio_bit(s, 26), cs_mux, R(0x01C41020) & 1, gpio_bit(s, 84), gpio_bit(s, 37)); } }
+    if (s->g3n_spi0) {   /* local, G3n: SCS0 is driven as a pin through SPIPC0/3/4/5 (BOOT), or by CSNR bit 0 */
+        int gio = !(R(0x01C41014) & 1);
+        int scs0_low = gio ? !(R(0x01C41020) & 1) : !(dat1 & (1u << 16));
+        flash_sel = ((cs_mux == 1 && scs0_low) || (cs_mux == 8 && gpio_bit(s, 84) == 0)) && !lcd_sel;   /* pad SCS0 / GPIO 84 */
+    }
     if (s->muxstrict && lcd_sel && cs_mux != 8) {
         s->mux_lcd_drop++;
         if (s->muxhalt && !s->cpu.halted) {
@@ -574,11 +703,14 @@ static void spi0_xfer(c6x_sys *s, uint32_t dat1)
         s->mux_flash_drop++;
     } else if (lcd_sel) {
         int dc = s->lcd_dc_pin >= 0 ? gpio_bit(s, s->lcd_dc_pin) : 1;
+        if (s->lcd_nunits) lcd_select_unit(s, lcd_unit_selected(s));
         lcd_byte(s, b, dc);
     } else if (s->flash && flash_sel) {
         s->fl_active = 1;
         rx = flash_byte(s, b);
-        if (!(dat1 & (1u << 28))) flash_end(s);   /* CSHOLD=0: CS released after this word */
+        { static int dbg = -1; if (dbg < 0) dbg = getenv("C6X_FLASHCMDLOG") != NULL;
+          if (dbg && s->fl_n <= 24 && s->fl_cmd != 0x05) fprintf(stderr, "  fl tx=%02X rx=%02X n=%d dat1=%08X pc=%08X t=%llu\n", b, rx, s->fl_n, dat1, s->cpu.cr[CR_PCE1], (unsigned long long)cpu_now(&s->cpu)); }
+        if (!(dat1 & (1u << 28)) && cs_mux != 8 && !s->g3n_spi0) flash_end(s);   /* CSHOLD=0: CS released after this word (not with a pin-driven CS) */
     }
     s->spibuf = rx;
     s->spi_rx_valid = 1;
@@ -603,6 +735,11 @@ static void spi0_xfer(c6x_sys *s, uint32_t dat1)
         uint32_t fmt = R(0x01C41050 + 4 * ((dat1 >> 24) & 3));
         uint64_t bits = (fmt & 0x1F) ? (fmt & 0x1F) : 16, ps = ((fmt >> 8) & 0xFF) + 1;
         uint64_t dur = (bits + ((fmt >> 24) & 0x3F) + 2) * ps * 2, now = cpu_now(&s->cpu);
+        {   /* board factor on the SPI0 word time (g3n: 16, fitted: below 16 the stock G3n BOOT 1.00 loses the
+               first byte of flash reads: its loop writes the next word before it reads the last one; real SPI clock not measured). C6X_SPI0_SLOW overrides. */
+            static int env = -2; if (env == -2) { const char *e = getenv("C6X_SPI0_SLOW"); env = e ? atoi(e) : -1; }
+            if (flash_sel && !lcd_sel) dur *= (uint64_t)(env > 0 ? env : s->spi0_slow > 0 ? s->spi0_slow : 1);   /* flash words only */
+        }
         double sck_mhz = s->cpu_hz / 2.0 / (double)ps / 1e6;
         if (s->hwclose && s->hw_pending_irq && !s->hw_irq_seen) {
             s->hw_pending_irq = 0;
@@ -632,6 +769,12 @@ static void spi0_xfer(c6x_sys *s, uint32_t dat1)
         }
         s->spi_start = s->spi_done > now ? s->spi_done : now;
         s->spi_done = s->spi_start + dur;
+        {   /* RX queue; a third unread word overwrites the newest (RX overrun) */
+            if (s->spiq_n == 2) { s->spiq_rx[0] = s->spiq_rx[1]; s->spiq_done[0] = s->spiq_done[1]; s->spiq_n = 1; }
+            int k = s->spiq_n++;
+            s->spiq_rx[k] = s->spi_rx_valid ? rx : 0xFF;
+            s->spiq_done[k] = s->spi_rx_valid ? s->spi_done : UINT64_MAX;
+        }
         s->spi_busy += dur;
         if (!s->spi_limit_warned && ((flash_sel && s->spi_flash_max > 0 && sck_mhz > s->spi_flash_max) ||
                                      (lcd_sel && s->spi_lcd_max > 0 && sck_mhz > s->spi_lcd_max))) {
@@ -649,6 +792,64 @@ static void spi0_xfer(c6x_sys *s, uint32_t dat1)
 }
 
 /* ---------------- MMIO dispatch ---------------- */
+/* SPI0 with SPIINT0.DMAREQEN: the TX request (event 15) is up while the TX buffer is
+   empty, the RX request (event 14) after each word. EDMA here has no timing, so the words move
+   at once: TX event -> SPIDAT1 -> word -> RX event -> SPIBUF, until the TX set runs out. */
+static void spi0_dma_pump(c6x_sys *s) { s->spi_dma_pending |= 1; }
+static void spi1_dma_pump(c6x_sys *s) { s->spi_dma_pending |= 2; }
+
+static void spi0_dma_pump_now(c6x_sys *s)
+{
+    static int busy;
+    if (busy) return;
+    busy = 1;
+    for (int guard = 0; guard < 1 << 20; guard++) {
+        if (!(R(0x01C41008) & (1u << 16)) || !(R(0x01C41004) & 1)) break;     /* DMAREQEN, SPIGCR1.MASTER */
+        if (!(s->edma.eer & (1u << 15))) break;
+        uint32_t ab = R(PARAM(15) + 8), cc = R(PARAM(15) + 28) & 0xFFFF;
+        if (!(ab & 0xFFFF) || !(ab >> 16) || !cc) break;                        /* TX set used up */
+        s->spi0_dma_writing = 1;
+        edma_event(s, 15);
+        s->spi0_dma_writing = 0;
+        s->spiq_n = 0;                                                          /* the DMA owns SPIBUF */
+        if (s->edma.eer & (1u << 14)) edma_event(s, 14);
+        s->spi_rx_valid = 0;
+    }
+    busy = 0;
+}
+
+/* SPI1 EDMA (events 18 RX / 19 TX), as spi0_dma_pump */
+static void spi1_dma_pump_now(c6x_sys *s)
+{
+    static int busy;
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("C6X_EDMALOG") != NULL;
+      if (dbg) fprintf(stderr, "PUMP1 %.3f ms eer=%08X spiint=%08X ab19=%08X\n", sys_wall(s) * 1000.0, s->edma.eer, R(0x01E12008), R(PARAM(19) + 8)); }
+    if (busy) return;
+    busy = 1;
+    for (int guard = 0; guard < 1 << 20; guard++) {
+        if (!(R(0x01E12008) & (1u << 16)) || !(R(0x01E12004) & 1)) break;
+        if (!(s->edma.eer & (1u << 19))) break;
+        uint32_t ab = R(PARAM(19) + 8), cc = R(PARAM(19) + 28) & 0xFFFF;
+        if (!(ab & 0xFFFF) || !(ab >> 16) || !cc) break;
+        s->spi1_dma_writing = 1;
+        edma_event(s, 19);
+        s->spi1_dma_writing = 0;
+        if (s->edma.eer & (1u << 18)) edma_event(s, 18);
+        s->spi1_rx_valid = 0;
+    }
+    busy = 0;
+}
+
+/* pending I2C DMA bytes (see the I2C write path) */
+static int i2c_pend_ev = -1; static uint32_t i2c_pend_n;
+static void i2c_dma_kick(c6x_sys *s)
+{
+    if (i2c_pend_ev < 0 || !(s->edma.eer & (1u << i2c_pend_ev))) return;
+    int ev = i2c_pend_ev; uint32_t n = i2c_pend_n;
+    i2c_pend_ev = -1; i2c_pend_n = 0;
+    for (uint32_t k = 0; k < n; k++) edma_event(s, ev);
+}
+
 static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
 {
     uint32_t a = addr & ~3u, v;
@@ -687,6 +888,12 @@ static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
     } else if (a >= 0x01C11000 && a < 0x01C12000) {    /* PLL0 */
         if (a == 0x01C1113C) v = 0;                      /* PLLSTAT: GOSTAT=0 */
         else v = R(a);
+    } else if ((a >= 0x01C22000 && a < 0x01C23000) || (a >= 0x01E28000 && a < 0x01E29000)) {   /* I2C, no device */
+        uint32_t off = a & 0xFFF;
+        if (off == 0x24) v = R(a) & ~((1u << 13) | (1u << 11) | (1u << 10));   /* ICMDR: STT, STP, MST done */
+        else if (off == 0x08) v = (1u << 5) | (1u << 4) | (1u << 3) | (1u << 2);   /* ICSTR: SCD, XRDY, RRDY, ARDY; no NACK, not busy */
+        else if (off == 0x18) v = 0;                                              /* ICDRR */
+        else v = R(a);
     } else if ((a >= 0x01C10000 && a < 0x01C11000) || (a >= 0x01E27000 && a < 0x01E28000)) { /* PSC */
         uint32_t base = a & ~0xFFFu, off = a - base;
         uint64_t now = cpu_now(&s->cpu);
@@ -721,7 +928,7 @@ static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
     } else if ((a >= 0x01D00000 && a < 0x01D01000) || (a >= 0x01D02000 && a < 0x01D03000)) { /* McASP0 */
         asp_sync(s);
         uint32_t off = a - 0x01D00000;
-        if (a >= 0x01D02000) {                          /* data port: serializers in order */
+        if (a >= 0x01D02000) {                     /* data port: serializers in order */
             v = s->asp.rq[s->asp.rq_pos < s->asp.rq_n ? s->asp.rq_pos : s->asp.rq_n - 1];
             if (++s->asp.rq_pos >= s->asp.rq_n) s->asp.rdata = 0;
         }
@@ -752,11 +959,17 @@ static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
     } else if (a >= 0x01C41000 && a < 0x01C42000) {    /* SPI0 */
         uint32_t off = a - 0x01C41000;
         uint64_t now = cpu_now(&s->cpu);
-        int rx = s->spi_rx_valid && now >= s->spi_done, txfull = s->spi_start > now;
+        if (s->spiq_n == 2 && now >= s->spiq_done[1]) {   /* both words in and unread: RX overrun keeps the newest */
+            s->spiq_rx[0] = s->spiq_rx[1]; s->spiq_done[0] = s->spiq_done[1]; s->spiq_n = 1;
+        }
+        int rx = s->spiq_n && now >= s->spiq_done[0], txfull = s->spi_start > now;
         if (off == 0x10) v = (R(a) & ~0x300u) | (txfull ? 0 : 1u << 9) | (rx ? 1u << 8 : 0); /* SPIFLG */
         else if (off == 0x40) {                                         /* SPIBUF */
+            if (rx) s->spibuf = s->spiq_rx[0];
             v = (s->spibuf & 0xFFFF) | (rx ? 0 : 1u << 31) | (txfull ? 1u << 29 : 0);
-            if (rx) s->spi_rx_valid = 0;
+            { static int dbg = -1, nlog; if (dbg < 0) dbg = getenv("C6X_FLASHCMDLOG") != NULL;
+              if (dbg && s->fl_active && s->fl_cmd == 0x0B && nlog < 40) { nlog++; fprintf(stderr, "  SPIBUF rd=%08X q=%d pc=%08X t=%llu\n", v, s->spiq_n, s->cpu.cr[CR_PCE1], (unsigned long long)now); } }
+            if (rx) { s->spiq_rx[0] = s->spiq_rx[1]; s->spiq_done[0] = s->spiq_done[1]; s->spiq_n--; s->spi_rx_valid = s->spiq_n > 0; }
         }
         else v = R(a);
     } else {
@@ -888,12 +1101,52 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
         return;
     }
     if (a >= 0x01C20000 && a < 0x01C22000) { tmr_write(s, (a >> 12) & 1, a & 0xFFF, val); return; }
+    if (a >= PARAM(14) && a < PARAM(20)) {   /* a PaRAM set of SPI0 / SPI1 written: the request may be up already */
+        R(a) = val;
+        uint32_t ch = (a - PARAM(0)) / 32u;
+        if ((a & 31u) == 28u) { if (ch == 14 || ch == 15) spi0_dma_pump(s); else if (ch == 18 || ch == 19) spi1_dma_pump(s); }
+        return;
+    }
     if (a >= 0x01C01000 && a < 0x01C04000) {
         uint32_t off = (a < 0x01C02000) ? a - 0x01C01000 : (a - 0x01C02000) & 0x1FF;
         R(a) = val;
         if (a == 0x01C01028u && val == 0xFFFFFFFFu) { s->hw_edma_seen = 1; if (s->cpu.cache) s->cpu.cache->hw_edma_seen = 1; }
         if (a == 0x01C0102Cu && val == 0xFFFFFFFFu) { s->hw_edma_seen = 1; if (s->cpu.cache) s->cpu.cache->hw_edma_seen = 1; }
         edma_reg_write(s, off, val);
+        i2c_dma_kick(s);
+        return;
+    }
+    if ((a >= 0x01C22000 && a < 0x01C23000) || (a >= 0x01E28000 && a < 0x01E29000)) {   /* I2C0 / I2C1, no device */
+        R(a) = val;
+        uint32_t base = a & ~0xFFFu;
+        if ((a & 0xFFF) == 0x24 && (val & (1u << 13))) {   /* a START: the transfer completes at once */
+            s->i2c_log_n++;
+            /* a master transfer moves ICCNT bytes; when the EDMA channel of this I2C is enabled, each byte is one
+               DMA event (I2C0 REVT 24 / XEVT 25, I2C1 REVT 26 / XEVT 27). G1 FOUR writes its codec this way and waits
+               for the EDMA completion. The events wait until that channel is enabled (the driver may enable it after
+               START); a polled driver never enables it, so nothing changes for it. */
+            {   /* MST is not tested: the model reads ICMDR back without MST (done), so read-modify-write drivers drop it */
+                int ev = (base == 0x01C22000u ? 24 : 26) + ((val >> 9) & 1);
+                uint32_t cnt = R(base + 0x14) & 0xFFFF;
+                if (!cnt) cnt = 65536;
+                if (cnt > 4096) cnt = 4096;
+                static int off = -1; if (off < 0) off = getenv("C6X_I2CNODMA") != NULL;
+                if (!off) { i2c_pend_ev = ev; i2c_pend_n = cnt; }
+                i2c_dma_kick(s);
+            }
+        }
+        { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_I2CLOG") != NULL;
+          if (dbg && n < 200 && ((a & 0xFFF) == 0x20 || (a & 0xFFF) == 0x24)) { n++;
+              fprintf(stderr, "I2C %.3f ms %s %s=%02X sar=%02X cnt=%u\n", sys_wall(s) * 1000.0, base == 0x01C22000u ? "0" : "1",
+                      (a & 0xFFF) == 0x20 ? "DXR" : "MDR", val & 0xFFFFu, R(base + 0x1C) & 0x3FF, R(base + 0x14)); } }
+        (void)base;
+        return;
+    }
+    if (a >= 0x01D04000 && a < 0x01D05000) {   /* McASP1, registers only (G1 FOUR): RGBLCTL / XGBLCTL show in GBLCTL */
+        uint32_t off = a - 0x01D04000;
+        R(a) = val;
+        if (off == 0x60) R(0x01D04044) = (R(0x01D04044) & ~0xFFu) | (val & 0xFFu);
+        else if (off == 0xA0) R(0x01D04044) = (R(0x01D04044) & ~0xFF00u) | (val & 0xFF00u);
         return;
     }
     if ((a >= 0x01D00000 && a < 0x01D01000) || (a >= 0x01D02000 && a < 0x01D03000)) {
@@ -920,6 +1173,8 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
                 if (r == 0x04) s->gpio_out[k] = val;
                 else if (r == 0x08) s->gpio_out[k] |= val;
                 else if (r == 0x0C) s->gpio_out[k] &= ~val;
+                if (k == 2 && !(ob & (1u << 20)) && (s->gpio_out[2] & (1u << 20)) && s->fl_active) flash_end(s);   /* GPIO 84 up ends the command */
+                if (r == 0x04 || r == 0x08 || r == 0x0C) ;
                 else if (r == 0x14) s->gpio_ris[k] |= val;
                 else if (r == 0x18) s->gpio_ris[k] &= ~val;
                 else if (r == 0x1C) s->gpio_fal[k] |= val;
@@ -950,15 +1205,40 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
     if (a >= 0x01E12000 && a < 0x01E13000) {
         uint32_t off = a - 0x01E12000;
         R(a) = val;
+        if (s->spi1_lcd && size < 4 && (off == 0x3C || off == 0x38)) {   /* byte / halfword write keeps the other fields */
+            uint32_t sh = (addr & 3u) * 8u, mk = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
+            val = (s->spi1_dat1 & ~mk) | ((val << sh) & mk);
+        }
+        if (s->spi1_lcd && off == 0x3C) s->spi1_dat1 = val;
+        { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_SPI1LOG") != NULL;
+          if (dbg && n < 30 && (off == 0x3C || off == 0x38)) { n++;
+              fprintf(stderr, "SPI1 %.3f ms off=%02X val=%08X sz=%d gcr1=%08X g91=%d g92=%d g64=%d dir91=%u pc=%08X\n", sys_wall(s) * 1000.0, off, val, size,
+                      R(0x01E12004), gpio_bit(s, 91), gpio_bit(s, 92), gpio_bit(s, 64), (R(0x01E26060) >> 27) & 1, s->cpu.cr[CR_PCE1]); } }
+        if (s->spi1_lcd && off == 0x3C && !(R(0x01E12004) & (1u << 24))) return;   /* SPIGCR1.SPIEN = 0: SPIDAT1 takes the fields, no word goes out */
+        if (s->spi1_lcd && (off == 0x24 || off == 0x28)) {   /* SPIPC4 / SPIPC5 set / clear the pin outputs (SPIPC3) */
+            uint32_t was = R(0x01E12020);
+            R(0x01E12020) = off == 0x24 ? was | val : was & ~val;
+            if ((R(0x01E12020) & ~was & 1) && s->fl_active) flash_end(s);   /* SCS0 high: command ends */
+            return;
+        }
+        if (s->spi1_lcd && (off == 0x08 || off == 0x04)) spi1_dma_pump(s);
         if (off == 0x3C || off == 0x38) {
-            uint8_t v8 = s->spi1_idx == 0 ? (uint8_t)(s->adc_value >> 3) : (uint8_t)((s->adc_value & 7) << 5);
+            uint32_t adcv = s->adc_value;
+            if (s->a3) {                      /* A3 knobs, external mux code = GPIO67*4 + GPIO66*2 + GPIO65 */
+                int ch = gpio_bit(s, 67) * 4 + gpio_bit(s, 66) * 2 + gpio_bit(s, 65);
+                adcv = s->a3_knob[ch];
+            }
+            uint8_t v8 = s->spi1_idx == 0 ? (uint8_t)(adcv >> 3) : (uint8_t)((adcv & 7) << 5);
+            if (s->spi1_lcd) {                /* G1 FOUR: SPI1 has no ADC (CS 90 device not modelled) */
+                v8 = 0xFF;
+            } else
             s->spi1_idx = (s->spi1_idx + 1) & 1;
             s->spi1_buf = v8;
             s->spi1_rx_valid = 1;
             if (s->spi1_timing) {
                 /* Same model as SPI0: CHARLEN bits at SYSCLK2/(PRESCALE+1),
                    WDELAY + 2 SPI clocks between words. SYSCLK2 = core/2. */
-                uint32_t fmt = R(0x01E12050);
+                uint32_t fmt = R(0x01E12050 + 4u * (s->spi1_lcd ? (s->spi1_dat1 >> 24 & 3u) : 0u));   /* DFSEL picks SPIFMTn */
                 uint64_t bits = (fmt & 0x1F) ? (fmt & 0x1F) : 8;
                 uint64_t ps = ((fmt >> 8) & 0xFF) + 1;
                 uint64_t dur = (bits + ((fmt >> 24) & 0x3F) + 2) * ps * 2;
@@ -990,8 +1270,21 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
             s->hw_spifmt1_written = 1;
             if (s->cpu.cache) s->cpu.cache->hw_spifmt1_written = 1;
         }
+        if (size < 4 && (off == 0x3C || off == 0x38)) {   /* a byte / halfword write keeps the other fields */
+            uint32_t sh = (addr & 3u) * 8u, mk = (size == 1 ? 0xFFu : 0xFFFFu) << sh;
+            val = (R(a) & ~mk) | ((val << sh) & mk);
+            R(a) = val;
+        }
+        if (off == 0x24 || off == 0x28) {    /* SPIPC4 / SPIPC5 set / clear the pin outputs (SPIPC3) */
+            uint32_t was = R(0x01C41020);
+            R(0x01C41020) = off == 0x24 ? was | val : was & ~val;
+            if (s->g3n_spi0 && (R(0x01C41020) & ~was & 1) && s->fl_active) flash_end(s);   /* SCS0 high: command ends */
+            return;
+        }
+        if (off == 0x3C && s->g3n_spi0 && !(R(0x01C41004) & (1u << 24))) return;   /* SPIEN = 0: no word goes out */
         if (off == 0x3C) spi0_xfer(s, val);
         else if (off == 0x38) spi0_xfer(s, (R(0x01C4103C) & 0xFFFF0000u) | (val & 0xFFFF));
+        else if (off == 0x08 || off == 0x04) spi0_dma_pump(s);
         return;
     }
     R(a) = val;
@@ -1000,6 +1293,8 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
 }
 
 /* ---------------- setup ---------------- */
+uint32_t g_sys_sdram_mb = 8;   /* SDRAM size before sys_create (-sdram; G3n/B3n/G5n: 16) */
+
 c6x_sys *sys_create(void)
 {
     c6x_sys *s = calloc(1, sizeof *s);
@@ -1008,8 +1303,9 @@ c6x_sys *sys_create(void)
     mem_add_ram(&s->mem, "L1P", 0x11E00000, 32 * 1024, 0x00E00000);
     mem_add_ram(&s->mem, "L1D", 0x11F00000, 32 * 1024, 0x00F00000);
     mem_add_ram(&s->mem, "SHRAM", 0x80000000, 128 * 1024, 0);
-    mem_add_ram(&s->mem, "SDRAM", 0xC0000000, 8 * 1024 * 1024, 0);
-    mem_mirror(&s->mem, 0xC0000000, 8 * 1024 * 1024, 0xC0800000, 0x1F800000);
+    uint32_t sd = g_sys_sdram_mb * 1024u * 1024u;
+    mem_add_ram(&s->mem, "SDRAM", 0xC0000000, sd, 0);
+    mem_mirror(&s->mem, 0xC0000000, sd, 0xC0000000u + sd, 0x20000000u - sd);
     mem_add_ram(&s->mem, "DSPROM", 0x11700000, 1024 * 1024, 0);
     s->mmio = calloc(MMIO_SIZE / 4, 4);
     s->mem.mmio_read = mmio_read;
@@ -1338,6 +1634,11 @@ void sys_update_clocks(c6x_sys *s)
         sys_set_cpu_hz(s, (uint32_t)(core * 1e6 + 0.5));
     if (!s->emifb[0x10 >> 2]) d.rcd = d.cl = d.rp = 3;   /* not programmed yet */
     cache_set_clocks(&s->cache, s->cpu_hz / 1e6, emif, d.rcd, d.cl ? d.cl : 3, d.rp);
+    if (cpu_now(&s->cpu) > 0 && (s->cpu_hz != s->clk_log_hz || (uint32_t)(emif * 1e3) != s->clk_log_emif)) {
+        s->clk_log_hz = s->cpu_hz; s->clk_log_emif = (uint32_t)(emif * 1e3);   /* report each new clock */
+        fprintf(stderr, "CLOCK: %.3f s core %.1f MHz, VCO %.1f, SDRAM %.1f MHz (tRCD %d CL %d tRP %d)\n",
+                sys_wall(s), s->cpu_hz / 1e6, vco, emif, d.rcd, d.cl ? d.cl : 3, d.rp);
+    }
 }
 
 /* Etron EM638165TS-7G (4M x 16 SDR, 4096 rows): -7 = 143 MHz at CL3. Minimums are the
@@ -1450,6 +1751,27 @@ uint64_t sys_run(c6x_sys *s, uint64_t cycles)
     uint64_t start = cpu_now(c), end = start + cycles;
     c->bp_hit = 0;
     if (!s->next_event) sys_schedule(s);
+    {   /* McASP1 (G1 FOUR) DMA requests at the slot rate while its serializers run: RX event 2, TX event 3.
+           Data ports read 0, written data is dropped (no audio out of McASP1 yet). */
+        uint32_t g = R(0x01D04044);
+        if ((g & (1u << 3)) || (g & (1u << 11))) {
+            uint64_t now = cpu_now(c);
+            double per = (double)s->cpu_hz / (44100.0 * 2);
+            if (!s->asp1_last) s->asp1_last = now;
+            uint64_t n = (uint64_t)((double)(now - s->asp1_last) / per);
+            if (n > 64) n = 64;
+            for (uint64_t k = 0; k < n; k++) {
+                if (g & (1u << 3)) edma_event(s, 2);
+                if (g & (1u << 11)) edma_event(s, 3);
+            }
+            s->asp1_last += (uint64_t)((double)n * per);
+        } else s->asp1_last = 0;
+    }
+    if (s->spi_dma_pending) {                 /* SPI DMA requests seen during the last slice */
+        int p = s->spi_dma_pending; s->spi_dma_pending = 0;
+        if (p & 1) spi0_dma_pump_now(s);
+        if (p & 2) spi1_dma_pump_now(s);
+    }
     while (cpu_now(c) < end && !c->halted && !c->bp_hit) {
         uint64_t now = cpu_now(c);
         if (now >= s->next_event) {
@@ -1553,14 +1875,20 @@ static void png_chunk(FILE *f, const char *type, const uint8_t *d, uint32_t n)
 
 int sys_lcd_dump_png(c6x_sys *s, const char *path, int scale)
 {
-    int w = 128 * scale, h = 64 * scale;
+    static uint8_t pix[4 * 136 * 64];
+    int sw, sh;
+    if (sys_screen(s, pix, (int)sizeof pix, &sw, &sh)) return -1;
+    int w = sw * scale, h = sh * scale;
     uint32_t rawlen = (uint32_t)(h * (w + 1));
     uint8_t *raw = malloc(rawlen);
     for (int y = 0; y < h; y++) {
         raw[y * (w + 1)] = 0;
         for (int x = 0; x < w; x++) {
-            uint8_t b = s->lcd_vram[(y / scale) >> 3][4 + x / scale];   /* glass shows controller columns 4..131 */
-            raw[y * (w + 1) + 1 + x] = ((b >> ((y / scale) & 7)) & 1) ? 0 : 255;
+
+            int lx = x / scale, ly = y / scale;
+            int dark = pix[ly * sw + lx] ? 0 : 255;
+            raw[y * (w + 1) + 1 + x] = (uint8_t)dark;
+
         }
     }
     uint32_t nblk = (rawlen + 65534) / 65535;

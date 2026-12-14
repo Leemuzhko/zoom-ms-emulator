@@ -1,0 +1,27 @@
+{
+  "name": "G3n / G3Xn / B3n",
+  "args": ["-board", "g3n"],
+  "keys": [
+    {"name": "K91", "pin": 91, "row": 1, "col": 0}, {"name": "K38", "pin": 38, "row": 1, "col": 1},
+    {"name": "K39", "pin": 39, "row": 1, "col": 2}, {"name": "K83", "pin": 83, "row": 1, "col": 3},
+    {"name": "K6", "pin": 6, "row": 1, "col": 4}, {"name": "K7", "pin": 7, "row": 1, "col": 5},
+    {"name": "K35", "pin": 35, "row": 1, "col": 6}, {"name": "K93", "pin": 93, "row": 1, "col": 7},
+    {"name": "K5", "pin": 5, "row": 2, "col": 0}, {"name": "K4", "pin": 4, "row": 2, "col": 1},
+    {"name": "K28", "pin": 28, "row": 2, "col": 2}, {"name": "K27", "pin": 27, "row": 2, "col": 3},
+    {"name": "K18", "pin": 18, "row": 2, "col": 4}, {"name": "K17", "pin": 17, "row": 2, "col": 5},
+    {"name": "K29", "pin": 29, "row": 2, "col": 6}
+  ],
+  "encoders": [
+    {"name": "E1", "a": 126, "b": 62, "col": 0}, {"name": "E2", "a": 63, "b": 74, "col": 1},
+    {"name": "E3", "a": 76, "b": 77, "col": 2}, {"name": "E4", "a": 72, "b": 71, "col": 3},
+    {"name": "E5", "a": 70, "b": 69, "col": 4}, {"name": "E6", "a": 68, "b": 67, "col": 5},
+    {"name": "E7", "a": 19, "b": 20, "col": 6}, {"name": "E8", "a": 21, "b": 22, "col": 7},
+    {"name": "E9", "a": 23, "b": 50, "col": 8}, {"name": "E10", "a": 51, "b": 52, "col": 9},
+    {"name": "E11", "a": 55, "b": 57, "col": 10}, {"name": "E12", "a": 58, "b": 59, "col": 11},
+    {"name": "CONTROL", "a": 92, "b": 42, "col": 12}
+  ],
+  "leds": [
+    {"name": "FS1", "pin": 1, "on": 0}, {"name": "FS2", "pin": 2, "on": 0}, {"name": "FS3", "pin": 3, "on": 0}
+  ],
+  "note": "Pins from a static reading of the firmware (key order and names not mapped to the panel yet)."
+}

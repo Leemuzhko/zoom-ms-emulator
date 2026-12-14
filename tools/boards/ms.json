@@ -1,0 +1,18 @@
+{
+  "name": "MS-50G / MS-60B / MS-70CDR",
+  "args": [],
+  "keys": [
+    {"name": "<", "pin": 4, "row": 1, "col": 0},
+    {"name": ">", "pin": 6, "row": 1, "col": 1},
+    {"name": "TYPE a", "pin": 5, "row": 1, "col": 2},
+    {"name": "TYPE b", "pin": 7, "row": 1, "col": 3},
+    {"name": "FOOT", "pin": 35, "row": 3, "col": 1, "colspan": 2}
+  ],
+  "encoders": [
+    {"name": "1 MENU", "a": 17, "b": 30, "push": 24, "col": 0},
+    {"name": "2 MEMORY", "a": 18, "b": 29, "push": 25, "col": 1},
+    {"name": "3 PAGE", "a": 26, "b": 28, "push": 27, "col": 2}
+  ],
+  "leds": [{"name": "LED", "pin": 0, "on": 1}],
+  "note": "Pins from HOWTO.md (bootloader code; cursor / type directions not verified)."
+}

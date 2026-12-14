@@ -157,6 +157,32 @@ static u64 approx_dp(double r)
     return v & 0xFFFFF00000000000ULL;
 }
 
+/* table RCPSP / RSQRSP as the TI simulator computes them (8-bit table on the
+   top mantissa bits, bit-exact on the C672x and C674x CCS simulators). */
+#include "rcptab.h"
+static u32 rcpsp_hw(u32 x)
+{
+    u32 s = x & 0x80000000u, e = (x >> 23) & 0xFF;
+    if (e == 0) return s | 0x7F800000u;
+    if (e == 0xFF) return (x & 0x7FFFFFu) ? 0x7FFFFFFFu : s;
+    u32 t = rcpsp_tab[(x >> 15) & 0xFF];
+    int re = (int)((t >> 23) & 0xFF) + 127 - (int)e;
+    if (re <= 0) return s;
+    if (re >= 255) return s | 0x7F800000u;
+    return s | ((u32)re << 23) | (t & 0x7FFFFFu);
+}
+static u32 rsqrsp_hw(u32 x)
+{
+    u32 s = x & 0x80000000u, e = (x >> 23) & 0xFF;
+    if (e == 0) return s | 0x7F800000u;
+    if (s || (e == 0xFF && (x & 0x7FFFFFu))) return 0x7FFFFFFFu;
+    if (e == 0xFF) return 0;
+    int E = (int)e - 127, k = E >= 0 ? E / 2 : -((1 - E) / 2);   /* floor(E / 2) */
+    u32 t = (E - 2 * k) ? rsqsp_tab_o[(x >> 15) & 0xFF] : rsqsp_tab_e[(x >> 15) & 0xFF];
+    int re = (int)((t >> 23) & 0xFF) - k;
+    return ((u32)re << 23) | (t & 0x7FFFFFu);
+}
+
 /* ---- addressing ---- */
 static u32 circ_add(c6x_cpu *c, int side, int reg, u32 base, i32 delta)
 {
@@ -971,8 +997,8 @@ void exec_insn(c6x_cpu *c, const c6x_insn *in)
     case S_SUBSP: W(c, in, 2, u_of(f_of(V(0)) - f_of(V(1)))); return;
     case S_MPYSP: W(c, in, 2, u_of(f_of(V(0)) * f_of(V(1)))); return;
     case S_ABSSP: W(c, in, 1, V(0) & 0x7FFFFFFFu); return;
-    case S_RCPSP: W(c, in, 1, approx_sp(1.0 / (double)f_of(V(0)))); return;
-    case S_RSQRSP: W(c, in, 1, approx_sp(1.0 / sqrt((double)f_of(V(0))))); return;
+    case S_RCPSP: W(c, in, 1, rcpsp_hw(V(0))); return;
+    case S_RSQRSP: W(c, in, 1, rsqrsp_hw(V(0))); return;
     case S_INTSP: W(c, in, 1, u_of((float)VS(0))); return;
     case S_INTSPU: W(c, in, 1, u_of((float)V(0))); return;
     case S_SPINT: W(c, in, 1, (u32)f2i_round(f_of(V(0)))); return;

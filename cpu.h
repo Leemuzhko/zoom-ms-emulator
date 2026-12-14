@@ -122,6 +122,7 @@ typedef struct c6x_cpu {
 
     c6x_packet *dc;
     uint32_t dc_mask;
+    uint64_t dc_miss, dc_stale;         /* decode cache misses (packets decoded again) */
 
     c6x_mem *mem;
     void *sys;
