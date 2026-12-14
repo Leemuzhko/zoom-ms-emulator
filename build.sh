@@ -16,4 +16,4 @@ SYS="sys.c usb.c elf.c am57.c"
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xdoom$EXE tools/doomrun.c $CORE $SYS
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/c6xdis$EXE tools/dis.c $CORE $SYS
 "$ZIG" cc -O2 -std=gnu11 -Iopcode -o build/aisinfo$EXE tools/aisinfo.c $CORE $SYS
-echo "built: build/c6xboot build/c6xzdl build/c6xtest build/c6xdoom build/c6xdis build/aisinfo"
+echo "built: build/c6xboot build/c6xzdl build/c6xtest build/c6xrun build/c6xdoom build/c6xdis build/aisinfo"
