@@ -154,6 +154,8 @@ typedef struct c6x_sys {
     /* EDMA3 channel controller (single shared view of all regions) */
     struct {
         uint32_t er, eer, ier, ipr, ser, emr;
+        /* optional hardware-close EDMA fault registers (SPRS377F Table 6-12) */
+        uint32_t ccerr, qemr; int hw_edma_fault_reads;
         uint32_t transfers, events, errors;
     } edma;
 

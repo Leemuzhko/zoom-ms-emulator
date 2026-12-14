@@ -166,8 +166,19 @@ static uint32_t edma_reg_read(c6x_sys *s, uint32_t off)
     case 0x38: return s->edma.ser;
     case 0x50: return s->edma.ier;
     case 0x68: return s->edma.ipr;
-    default: return 0;
+    default: break;
     }
+    if (s->edma.hw_edma_fault_reads) {
+        /* Optional hardware-close reads per TMS320C6745 SPRS377F Table 6-12.
+           Default off: 0x01C01030 in this model is EESR, NOT EMR. */
+        switch (off) {
+        case 0x300: return s->edma.emr;      /* EMR  @ 0x01C00300 */
+        case 0x308: return 0;                /* EMCR is write-only */
+        case 0x310: return s->edma.qemr;     /* QEMR @ 0x01C00310 */
+        case 0x318: return s->edma.ccerr;    /* CCERR @ 0x01C00318 */
+        }
+    }
+    return 0;
 }
 
 static void edma_reg_write(c6x_sys *s, uint32_t off, uint32_t v)

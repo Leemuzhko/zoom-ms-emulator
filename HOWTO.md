@@ -292,7 +292,7 @@ python -I tools/overclock.py run/cdr/129_main_OS.bin run/oc360/129_main_OS.bin -
 | `-bootflash` | взять AIS из собранной 4 МБ флеши по `0x40000`, а не из аргумента; ближе к пути BIN/136 | консоль |
 | `-hwclose` | hardware-close старт включён по умолчанию: останов без записи SPIFMT0/1, диагностический порог LCD SPI 25 МГц, synthetic native IRQ residue без `DINT`, учёт остаточной периферии boot ROM; `-no-hwclose` отключает. Порог эмулятора, не измеренный предел железа | stderr |
 | `-hwlcdlimit МГЦ` | переопределить диагностический порог LCD SPI для `-hwclose`; по умолчанию 50 МГц | stderr |
-| устаревшие вызовы до `v1.1` | `-usbtrace`, `-usblog`, `-midilog`, `-cachelogall`, `-hwclose=0/1`: печатают справку, текущую версию `v1.1` и подсказку по замене вместо ошибки | stderr |
+- `-edmafaultregs` — optional hardware-close EDMA fault-register readout per SPRS377F; off by default.- `-edmafaultregs` — опциональный hardware-close readout EDMA fault-регистров по SPRS377F; по умолчанию выключен.| устаревшие вызовы до `v1.1` | `-usbtrace`, `-usblog`, `-midilog`, `-cachelogall`, `-hwclose=0/1`: печатают справку, текущую версию `v1.1` и подсказку по замене вместо ошибки | stderr |
 | `-usbvbus 0..3\|ok\|fault\|sense` | уровень VBUS в битах 4:3 `DEVCTL`: 3/`ok` — VBusValid, 1/`fault` — низкий уровень без перечисления; `sense` — опциональная модель `CFGCHIP2.VBUSSENSE` (бит 16=1 принудительно level 3, бит 16=0 оставляет выбранный уровень); по умолчанию 3 | stdout |
 | `-usbphy` | журнал USB PHY записей и меняющихся чтений `CFGCHIP2`/`PSC1`/`DEVCTL` в `usbphy_log.txt` | stdout |
 | `-readback` | финальные чтения `CFGCHIP2`, `PSC1 MDCTL1/MDSTAT1/PTSTAT`, `DEVCTL` в `usbphy_log.txt` (с `-usbphy`) | stdout |

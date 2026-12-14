@@ -99,6 +99,7 @@
      -eventcost N        optional: add N stall cycles per EVENT_POST call (diagnostic)
      -edmacontend        optional: add 30% L2/SDRAM miss stall while EDMA is active
      -hwclose            hardware-close start (default): require SPIFMT writes, model boot-ROM residue
+     -edmafaultregs      optional: expose EMR/QEMR/CCERR reads at SPRS377F addresses (diagnostic)
      -no-hwclose         disable the default hardware-close model (A/B only)
      -muxstrict          honor PINMUX7 CS ownership (LCD needs mux 8, flash needs 0/1)
      -muxhalt            fatal stop when -muxstrict blocks an LCD write
@@ -715,6 +716,9 @@ int main(int argc, char **argv)
             s->flash_fault = mask;
         }
         else if (!strcmp(a, "-muxhalt")) { s->muxstrict = 1; s->muxhalt = 1; }
+        else if (!strcmp(a, "-edmafaultregs")) {
+            s->edma.hw_edma_fault_reads = 1;
+        }
         else if (!strcmp(a, "-hwlcdlimit") && i + 1 < argc) {
             double mhz = atof(argv[++i]);
             if (mhz > 0) s->hw_lcd_max_mhz = mhz;
