@@ -679,8 +679,7 @@ decoder (a port of `tic6x-dis.c`); `exec.c` — instruction semantics; `cpu.c` �
 cycles, register write pipeline, branches, SPLOOP (with reload and
 interrupts), interrupts; `sys.c` — peripherals (INTC, timers, GPIO, SPI0
 LCD+flash, SPI1 ADC, EDMA3, McASP0, cache); `zdl.c` — ZDL loader; `ais.c`,
-`elf.c` — image loaders; `tools/` — utilities (`pcap2midi.py` — build a script
-from a USB capture).
+`elf.c` — image loaders; `tools/` — utilities (`pcap2midi.py` — build a script from a USB capture, `sdram_decode.py`/`sdram_fit.py` — decode CacheBench telemetry and fit `-cachepen`).
 
 ## Sources and libraries
 
