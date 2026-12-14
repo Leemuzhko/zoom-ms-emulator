@@ -1,0 +1,238 @@
+{
+  "name": "A3",
+  "args": [
+    "-board",
+    "a3"
+  ],
+  "keys": [
+    {
+      "name": "AF",
+      "pin": 22,
+      "row": 1,
+      "col": 0
+    },
+    {
+      "name": "EFFECT",
+      "pin": 23,
+      "row": 1,
+      "col": 1
+    },
+    {
+      "name": "BOOST",
+      "pin": 21,
+      "row": 1,
+      "col": 2
+    },
+    {
+      "name": "AF FOOT",
+      "pin": 83,
+      "row": 3,
+      "col": 0
+    },
+    {
+      "name": "EFFECT FOOT",
+      "pin": 92,
+      "row": 3,
+      "col": 1
+    },
+    {
+      "name": "BOOST FOOT",
+      "pin": 93,
+      "row": 3,
+      "col": 2
+    }
+  ],
+  "encoders": [
+    {
+      "name": "MENU",
+      "a": 17,
+      "b": 30,
+      "push": 24,
+      "col": 0
+    },
+    {
+      "name": "TYPE -",
+      "a": 18,
+      "b": 29,
+      "push": 25,
+      "col": 1
+    },
+    {
+      "name": "TYPE +",
+      "a": 28,
+      "b": 26,
+      "push": 27,
+      "col": 2
+    }
+  ],
+  "leds": [
+    {
+      "name": "EFFECT",
+      "pin": 88,
+      "on": 1
+    },
+    {
+      "name": "AF",
+      "pin": 89,
+      "on": 1
+    },
+    {
+      "name": "BOOST",
+      "pin": 90,
+      "on": 1
+    }
+  ],
+  "note": "Knobs: SPI1 ADC through the mux (GPIO67/66/65), value 0..255 by mux code. BODY: GPIO3..0 contact word . LED polarity, POWER (35/56) not in the panel yet. Emulator checks on stock A3 1.00 (not hardware): PICKUP PIEZO shows its popup; MASTER 128 -> 20 drops the output RMS 141.9 -> 20.8 (-16.7 dB, sine 220 Hz in); BODY Mold -> Jumbo -> Silent keeps the level and changes the even harmonics (2nd 34.5 / 38.5 / 51.1 dB, 4th 22.2 / 41.1 / 48.7 dB), so the firmware reads GPIO 0..3.",
+  "knobs": [
+    {
+      "name": "TREBLE",
+      "ch": 0
+    },
+    {
+      "name": "MIDDLE",
+      "ch": 4
+    },
+    {
+      "name": "BASS",
+      "ch": 2
+    },
+    {
+      "name": "MASTER",
+      "ch": 6
+    },
+    {
+      "name": "BALANCE",
+      "ch": 1
+    }
+  ],
+  "switches": [
+    {
+      "name": "BODY",
+      "pins": [
+        3,
+        2,
+        1,
+        0
+      ],
+      "positions": {
+        "Mold": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "Parlor": [
+          1,
+          1,
+          1,
+          0
+        ],
+        "Jumbo": [
+          1,
+          1,
+          0,
+          0
+        ],
+        "Square Sh": [
+          1,
+          1,
+          0,
+          1
+        ],
+        "Round Sh": [
+          1,
+          0,
+          0,
+          1
+        ],
+        "Dreadnought": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "Orchestra": [
+          1,
+          0,
+          1,
+          0
+        ],
+        "Triple 0": [
+          1,
+          0,
+          1,
+          1
+        ],
+        "Double 0": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "YMH": [
+          0,
+          0,
+          1,
+          0
+        ],
+        "Silent": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "12 Strings": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "Nylon": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "Upright Bass": [
+          0,
+          1,
+          0,
+          0
+        ],
+        "Resonator": [
+          0,
+          1,
+          1,
+          0
+        ],
+        "Single Cut": [
+          0,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "name": "PICKUP",
+      "pins": [
+        38,
+        39
+      ],
+      "positions": {
+        "FLAT": [
+          0,
+          1
+        ],
+        "MAGNETIC": [
+          1,
+          0
+        ],
+        "PIEZO": [
+          1,
+          1
+        ]
+      }
+    }
+  ]
+}

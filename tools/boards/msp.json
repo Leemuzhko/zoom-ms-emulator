@@ -1,0 +1,93 @@
+{
+  "name": "MS+ (MS-80IR+)",
+  "args": [
+    "-board",
+    "msp",
+    "-no-staleicode"
+  ],
+  "keys": [
+    {
+      "name": "MEMORY a",
+      "pin": 37,
+      "row": 1,
+      "col": 0
+    },
+    {
+      "name": "MEMORY b",
+      "pin": 30,
+      "row": 1,
+      "col": 1
+    },
+    {
+      "name": "SCROLL a",
+      "pin": 26,
+      "row": 1,
+      "col": 2
+    },
+    {
+      "name": "SCROLL b",
+      "pin": 39,
+      "row": 1,
+      "col": 3
+    },
+    {
+      "name": "ADD",
+      "pin": 38,
+      "row": 2,
+      "col": 0
+    },
+    {
+      "name": "DELETE",
+      "pin": 27,
+      "row": 2,
+      "col": 1
+    },
+    {
+      "name": "LIBRARY",
+      "pin": 3,
+      "row": 2,
+      "col": 2
+    },
+    {
+      "name": "MENU",
+      "pin": 35,
+      "row": 2,
+      "col": 3
+    },
+    {
+      "name": "FOOT",
+      "pin": 29,
+      "row": 3,
+      "col": 1,
+      "colspan": 2
+    }
+  ],
+  "encoders": [
+    {
+      "name": "E1",
+      "a": 83,
+      "b": 42,
+      "col": 0
+    },
+    {
+      "name": "E2",
+      "a": 24,
+      "b": 18,
+      "col": 1
+    },
+    {
+      "name": "E3",
+      "a": 0,
+      "b": 28,
+      "col": 2
+    },
+    {
+      "name": "E4",
+      "a": 4,
+      "b": 1,
+      "col": 3
+    }
+  ],
+  "leds": [],
+  "note": "Candidates. Emulator check on stock MS-80IR+ 1.10 (one press each after the splash): 27 opens DELETE EFFECT, 38 adds an effect (ADD), 39 goes to the effect view, 35 opens the effect list, 3 leaves a dialog, 26 back to the patch screen. 29 / 37 / 30 were pressed during the splash, not checked. Encoder pins and directions not checked. Run from run/msp: boot.bin -loadflash dump.bin -flashfast."
+}

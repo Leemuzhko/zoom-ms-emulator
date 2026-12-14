@@ -69,6 +69,8 @@
      -call ADDR          log every entry into ADDR: cycle, PC, return address, A4/B4
      -audioload          measure cycles in the L2 ZDL audio dispatcher (after 3 s)
      -watch ADDR:VAL     log (and stop) when the 32-bit word at ADDR equals VAL
+     -midi MS:HEX        G11: send MIDI bytes host -> DSP over rpmsg/MessageQ at pedal time MS
+     -poke MS:ADDR:VAL   write a 32-bit word at pedal time MS (diagnostic stand-in for an input not modelled)
      -mmiohist           summarize mmio.txt by register address (use with -m)
      -regtrace FILE      log every register write: cycle, reg, old->new, PC (regtrace file)
      -brtrace FILE       log every branch: cycle, from, to, kind (imm/irp/nrp)
@@ -114,6 +116,7 @@
 #include <string.h>
 #include "../sys.h"
 #include "../zdl.h"
+#include "../am57.h"
 
 static double g_cyc_per_ms = 300000.0;   /* set by -mhz */
 #define MS(x) ((uint64_t)((x) * g_cyc_per_ms))
@@ -122,13 +125,18 @@ typedef struct { uint32_t pc; uint32_t n; } hot;
 
 static uint32_t brks[16];
 static int nbrks;
+static uint64_t g_total;   /* run end in cycles; C6X_BPTRACE moves it */
 static FILE *probef, *wwf;
 static uint64_t ww_from;
 static FILE *textwatchf;                    /* -textwatch */
 static uint8_t g_twpat[64]; static int g_twpat_len;
 static uint8_t g_twbuf[64]; static int g_twbuf_n;
 static int g_cachepen[4] = { -1, -1, -1, -1 };  /* -cachepen overrides: 1D->2SRAM, 1D->2C, L2 fill, uncached */
-static FILE *callf;                       /* -call */
+static FILE *callf;
+static struct { uint64_t at; uint32_t addr, val; } g_pokes[16];   /* -poke */
+static int g_npokes;
+static struct { uint64_t at; uint8_t b[256]; int n; } g_midis[16];   /* -midi */
+static int g_nmidis;                       /* -call */
 static FILE *bootlogf;                    /* -bootlog */
 static uint32_t g_calls[16]; static int g_ncalls;
 static uint64_t g_prof_from, g_prof_to;   /* -prof window, CPU cycles */
@@ -240,9 +248,33 @@ static void on_bp(c6x_cpu *c, uint32_t addr)
         if (g_calls[i] == addr) {
             fprintf(callf, "%10llu call %08X pc=%08X ret=%08X A4=%08X B4=%08X\n",
                     (unsigned long long)c->cycle, addr, c->cr[CR_PCE1], c->r[1][3], c->r[0][4], c->r[1][4]);
+            {   /* C6X_CALLDUMP=OFF dumps 32 bytes at B15 + OFF (hex) */
+                const char *e = getenv("C6X_CALLDUMP");
+                if (e && g_sys) {
+                    uint32_t at = c->r[1][15] + (uint32_t)strtoul(e, NULL, 16);
+                    fprintf(callf, "    [B15+%s = %08X]", e, at);
+                    for (int k = 0; k < 32; k++) fprintf(callf, " %02X", mem_rd(&g_sys->mem, at + (uint32_t)k, 1));
+                    fprintf(callf, "\n");
+                }
+            }
             return;   /* a call probe never stops the run */
         }
-    for (int i = 0; i < nbrks; i++) if (brks[i] == addr) { c->bp_hit = 1; return; }
+    for (int i = 0; i < nbrks; i++) if (brks[i] == addr) {
+        /* C6X_BPFROM=seconds: a -b breakpoint stops only after that time */
+        static double bp_from = -1;
+        if (bp_from < 0) { const char *e = getenv("C6X_BPFROM"); bp_from = e ? atof(e) : 0; }
+        if ((double)c->cycle < bp_from * g_cyc_per_ms * 1000.0) return;
+        /* C6X_BPTRACE=N: instead of stopping, log register writes to
+           bptrace.txt for N more cycles, then end the run */
+        const char *t = getenv("C6X_BPTRACE");
+        if (t && !c->regtrace) {
+            c->regtracef = fopen("bptrace.txt", "w");
+            if (c->regtracef) { c->regtrace = 1; g_total = c->cycle + strtoull(t, NULL, 0); }
+            return;
+        }
+        if (t) return;
+        c->bp_hit = 1; return;
+    }
     if (audio_addr) return;
     fprintf(probef ? probef : stdout, "%10llu probe %08X A4=%08X B4=%08X A6=%08X B6=%08X B3=%08X A1=%08X A2=%08X\n",
             (unsigned long long)c->cycle, addr, c->r[0][4], c->r[1][4], c->r[0][6], c->r[1][6], c->r[1][3], c->r[0][1], c->r[0][2]);
@@ -388,7 +420,7 @@ static struct { uint64_t at; char file[256]; } snaps[64];
 static int nsnaps;
 static struct { uint64_t at; char file[256]; } fbs[64];
 static int nfbs;
-static uint64_t g_total;
+/* g_total is declared near brks */
 
 /* dump the 1024-byte VRAM frame (8 pages x 128 columns, bit 0 = top pixel) */
 static void sys_fb_dump(c6x_sys *s, const char *path)
@@ -468,6 +500,150 @@ static void on_clock(c6x_sys *s, uint64_t now, double r)
     }
 }
 
+/* ---------------- -live (GUI) ----------------
+   stdout: "F W H HEX" (screen, 1 bit per pixel row-major, MSB first, 1 = dark) when it changes,
+           "G T HEX0 .. HEX4" (time in ms, GPIO OUT banks 0..4, IN banks after them).
+   stdin:  "p PIN LEVEL" (input pin now), "h PIN MS" (hold low for MS of pedal time), "t PIN_A PIN_B STEPS"
+           (encoder detents), "a VALUE" (battery / pedal ADC), "w MS" (answers "W <ms>" once MS of pedal time passed),
+           "s FILE.png" (snapshot, answers "S FILE"), "x HEX" (USB-MIDI SysEx from the host), "q" (quit). */
+#ifdef _WIN32
+#include <windows.h>
+#include <process.h>
+static CRITICAL_SECTION g_live_mx;
+#define LIVE_LOCK() EnterCriticalSection(&g_live_mx)
+#define LIVE_UNLOCK() LeaveCriticalSection(&g_live_mx)
+#else
+#include <pthread.h>
+static pthread_mutex_t g_live_mx = PTHREAD_MUTEX_INITIALIZER;
+#define LIVE_LOCK() pthread_mutex_lock(&g_live_mx)
+#define LIVE_UNLOCK() pthread_mutex_unlock(&g_live_mx)
+#endif
+static char g_live_q[256][160];
+static volatile int g_live_head, g_live_tail, g_live_eof;
+static int g_live;
+static uint64_t g_live_wait;
+static int g_live_waiting;
+
+#ifdef _WIN32
+static void live_reader(void *arg)
+#else
+static void *live_reader(void *arg)
+#endif
+{
+    (void)arg;
+    char line[160];
+    while (fgets(line, sizeof line, stdin)) {
+        LIVE_LOCK();
+        if ((g_live_tail + 1) % 256 != g_live_head) { strcpy(g_live_q[g_live_tail], line); g_live_tail = (g_live_tail + 1) % 256; }
+        LIVE_UNLOCK();
+    }
+    g_live_eof = 1;
+#ifndef _WIN32
+    return NULL;
+#endif
+}
+
+static void live_start(void)
+{
+#ifdef _WIN32
+    InitializeCriticalSection(&g_live_mx);
+    _beginthread(live_reader, 0, NULL);
+#else
+    pthread_t t; pthread_create(&t, NULL, live_reader, NULL);
+#endif
+}
+
+static int g_turn_lvl[256], g_turn_known[256];
+static void schedule_turn(c6x_sys *s, uint64_t at, int pa, int pb, int steps)
+{
+    /* One step = one detent = half a quadrature cycle: the pedal's encoders rest at 11 or 00. From the
+       pins' current levels, + moves A first then B, - moves B first; 2 ms per edge. */
+    if (pa < 0 || pa > 255 || pb < 0 || pb > 255) return;
+    for (int p = 0; p < 2; p++) {
+        int pin = p ? pb : pa;
+        if (!g_turn_known[pin]) { g_turn_lvl[pin] = (s->gpio_in[pin / 32] >> (pin % 32)) & 1; g_turn_known[pin] = 1; }
+    }
+    int n = steps < 0 ? -steps : steps;
+    int first = steps < 0 ? pb : pa, second = steps < 0 ? pa : pb;
+    for (int k = 0; k < n; k++) {
+        g_turn_lvl[first] ^= 1;
+        sys_schedule_input(s, at + MS(4.0 * k), first, g_turn_lvl[first]);
+        g_turn_lvl[second] ^= 1;
+        sys_schedule_input(s, at + MS(4.0 * k + 2.0), second, g_turn_lvl[second]);
+    }
+}
+
+/* returns 1 to quit */
+static int live_poll(c6x_sys *s, uint64_t *next_frame)
+{
+    for (;;) {
+        char line[160];
+        LIVE_LOCK();
+        int have = g_live_head != g_live_tail;
+        if (have) { strcpy(line, g_live_q[g_live_head]); g_live_head = (g_live_head + 1) % 256; }
+        LIVE_UNLOCK();
+        if (!have) break;
+        int a, b, c; char f[150];
+        uint64_t now = cpu_now(&s->cpu);
+        if (sscanf(line, "p %d %d", &a, &b) == 2 && a >= 0 && a < 256) {
+            static uint64_t down_at[256];             /* a release comes at least 120 ms (pedal time) after the press */
+            uint64_t at = now;
+            if (b && down_at[a] && down_at[a] + MS(120) > at) at = down_at[a] + MS(120);
+            if (!b) down_at[a] = now;
+            sys_schedule_input(s, at, a, b);
+        }
+        else if (sscanf(line, "t %d %d %d", &a, &b, &c) == 3) schedule_turn(s, now, a, b, c);
+        else if (sscanf(line, "a %d", &a) == 1) s->adc_value = (uint32_t)a;
+        else if (sscanf(line, "k %d %d", &a, &b) == 2 && a >= 0 && a < 8) s->a3_knob[a] = (uint32_t)b;   /* A3 knob by mux code, 0..255 */
+        else if (sscanf(line, "h %d %d", &a, &b) == 2) {   /* hold PIN for MS of pedal time (agents: no real-time race) */
+            sys_schedule_input(s, now, a, 0);
+            sys_schedule_input(s, now + MS(b), a, 1);
+        }
+        else if (line[0] == 'x' && line[1] == ' ') {   /* USB-MIDI SysEx from the host now (needs -usb); replies print "MIDI ... <-" */
+            if (!s->usb.enabled) usb_init(s);
+            char *e = line + strlen(line); while (e > line && (e[-1] == '\n' || e[-1] == '\r')) *--e = 0;
+            usb_queue_sysex(s, now, line + 2, 0);
+        }
+        else if (sscanf(line, "w %d", &a) == 1) { g_live_wait = now + MS(a); g_live_waiting = 1; }   /* "W ms" when pedal time passed */
+        else if (sscanf(line, "s %149s", f) == 1) { sys_lcd_dump_png(s, f, 3); printf("S %s\n", f); fflush(stdout); }
+        else if (line[0] == 'q') return 1;
+    }
+    if (g_live_eof) return 1;
+    if (g_live_waiting && cpu_now(&s->cpu) >= g_live_wait) {
+        g_live_waiting = 0;
+        printf("W %.0f\n", sys_wall(s) * 1000.0); fflush(stdout);
+    }
+    if (cpu_now(&s->cpu) >= *next_frame) {
+        static uint8_t pix[4 * 136 * 64], last[4 * 136 * 64 / 8];
+        static int lastn = -1;
+        static uint32_t lastg[10];
+        int w, h;
+        *next_frame = cpu_now(&s->cpu) + MS(20);
+        if (!sys_screen(s, pix, (int)sizeof pix, &w, &h)) {
+            int nb = (w * h + 7) / 8;
+            uint8_t packed[sizeof last];
+            memset(packed, 0, (size_t)nb);
+            for (int i = 0; i < w * h; i++) if (pix[i]) packed[i >> 3] |= (uint8_t)(0x80 >> (i & 7));
+            if (nb != lastn || memcmp(packed, last, (size_t)nb)) {
+                memcpy(last, packed, (size_t)nb); lastn = nb;
+                printf("F %d %d ", w, h);
+                for (int i = 0; i < nb; i++) printf("%02X", packed[i]);
+                printf("\n");
+            }
+        }
+        uint32_t g[10];
+        for (int k = 0; k < 5; k++) { g[k] = s->gpio_out[k]; g[5 + k] = s->gpio_in[k]; }
+        if (memcmp(g, lastg, sizeof g) || 1) {
+            memcpy(lastg, g, sizeof g);
+            printf("G %.0f", sys_wall(s) * 1000.0);
+            for (int k = 0; k < 10; k++) printf(" %08X", g[k]);
+            printf("\n");
+        }
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: c6xboot DIR/129_main_OS.bin [options]  (see source header; -adclog = trace ADC SPI1 polls)\n"); return 1; }
@@ -499,10 +675,20 @@ int main(int argc, char **argv)
     int sdram_garbage = 0;
     for (int i = 2; i < argc; i++)
         if (!strcmp(argv[i], "-sdramgarbage")) sdram_garbage = 1;
+    for (int i = 1; i + 1 < argc; i++)          /* options needed before sys_create */
+        if (!strcmp(argv[i], "-board")) {
+            if (!sys_board_sdram_mb(argv[i + 1])) { fprintf(stderr, "unknown board %s (ms, a3, g3, g3n, msp, g1four, g11)\n", argv[i + 1]); return 1; }
+            g_sys_sdram_mb = (uint32_t)sys_board_sdram_mb(argv[i + 1]);
+            if (!strcmp(argv[i + 1], "g11")) g_sys_c66 = 1;
+        }
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "-sdram")) g_sys_sdram_mb = (uint32_t)atoi(argv[i + 1]);
     c6x_sys *s = sys_create();
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "-board")) sys_set_board(s, argv[i + 1]);
     g_sys = s;
     uint32_t jump_stack = 0;
-    int jump_cache = 1, boot_flash = 0, hwclose = 1;
+    int jump_cache = 1, boot_flash = 0, hwclose = !s->board[0] || !strcmp(s->board, "ms") || !strcmp(s->board, "a3");   /* -hwclose checks are MS-specific */
     double rom_repaint = 0;
     if (sdram_garbage) {
         sys_sdram_fill_garbage(s, 0xA5A5A5A5u);
@@ -604,6 +790,18 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-adclog")) s->adcf = fopen("adc_trace.log", "w");
         else if (!strcmp(a, "-evlog")) s->evf = fopen("ev_trace.log", "w");
         else if (!strcmp(a, "-q")) quiet = 1;
+        else if (!strcmp(a, "-midi") && i + 1 < argc && g_nmidis < 16) {   /* -midi MS:HEX host -> DSP MIDI over rpmsg (G11) */
+            double ms; const char *h = strchr(argv[++i], ':');
+            if (h && sscanf(argv[i], "%lf", &ms) == 1) {
+                int n = 0; h++;
+                while (h[0] && h[1] && n < 256) { unsigned v; if (sscanf(h, "%2x", &v) != 1) break; g_midis[g_nmidis].b[n++] = (uint8_t)v; h += 2; }
+                g_midis[g_nmidis].at = (uint64_t)(ms * g_cyc_per_ms); g_midis[g_nmidis].n = n; g_nmidis++;
+            }
+        }
+        else if (!strcmp(a, "-poke") && i + 1 < argc && g_npokes < 16) {   /* -poke MS:ADDR:VAL writes a word at pedal time MS */
+            double ms; unsigned ad, v;
+            if (sscanf(argv[++i], "%lf:%x:%x", &ms, &ad, &v) == 3) { g_pokes[g_npokes].at = (uint64_t)(ms * g_cyc_per_ms); g_pokes[g_npokes].addr = ad; g_pokes[g_npokes].val = v; g_npokes++; }
+        }
         else if (!strcmp(a, "-w") && i + 2 < argc) {
             s->watch_lo = (uint32_t)strtoul(argv[++i], NULL, 16);
             s->watch_hi = (uint32_t)strtoul(argv[++i], NULL, 16);
@@ -647,6 +845,9 @@ int main(int argc, char **argv)
             s->asp.gen_freq = atof(argv[++i]);
             s->asp.gen_amp = atof(argv[++i]);
         } else if (!strcmp(a, "-usb")) {
+            /* cable detect GPIO 78 (low = connected on MS; A3: high = connected) */
+            if (!strcmp(s->board, "a3")) s->gpio_in[78 >> 5] |= 1u << (78 & 31);
+            else if (!s->board[0] || !strcmp(s->board, "ms")) s->gpio_in[78 >> 5] &= ~(1u << (78 & 31));
             usb_init(s);
         } else if (!strcmp(a, "-winhost")) {
             if (!s->usb.enabled) usb_init(s);
@@ -777,6 +978,10 @@ int main(int argc, char **argv)
                 tlast = t;
             }
             fclose(mf);
+        } else if (!strcmp(a, "-live")) {
+            g_live = 1;
+        } else if ((!strcmp(a, "-sdram") || !strcmp(a, "-board")) && i + 1 < argc) {
+            i++;                                    /* read before sys_create */
         } else if (!strcmp(a, "-loadflash") && i + 1 < argc) {
             g_loadflash = argv[++i];
         } else if (!strcmp(a, "-flashfast")) {
@@ -979,6 +1184,8 @@ int main(int argc, char **argv)
     s->on_clock = on_clock;
     g_total = MS(secs * 1000);
     if (g_zdl_file && g_zdl_patch_at <= 0) { g_zdl_patch_at = 3.5; }
+    uint64_t live_next = 0;
+    if (g_live) { g_total = UINT64_MAX / 16; live_start(); }   /* clock changes rescale g_total: keep headroom */
     if (g_staleicode) {
         const char *colon = strchr(g_staleicode, ':');
         uint32_t lo = 0xC0300000u, len = 0x10000u;
@@ -1033,6 +1240,14 @@ int main(int argc, char **argv)
         }
         for (int k = 0; k < nsnaps; k++)
             if (snaps[k].at && cpu_now(&s->cpu) >= snaps[k].at) { sys_lcd_dump_png(s, snaps[k].file, 3); snaps[k].at = 0; }
+        for (int k = 0; k < g_nmidis; k++)
+            if (g_midis[k].at && cpu_now(&s->cpu) >= g_midis[k].at) { am57_host_midi(s, g_midis[k].b, g_midis[k].n); g_midis[k].at = 0; }
+        for (int k = 0; k < g_npokes; k++)
+            if (g_pokes[k].at && cpu_now(&s->cpu) >= g_pokes[k].at) {
+                mem_wr(&s->mem, g_pokes[k].addr, 4, g_pokes[k].val);
+                fprintf(stderr, "poke %.1f ms: [%08X] = %08X\n", cpu_now(&s->cpu) / g_cyc_per_ms, g_pokes[k].addr, g_pokes[k].val);
+                g_pokes[k].at = 0;
+            }
         for (int k = 0; k < nfbs; k++)
             if (fbs[k].at && cpu_now(&s->cpu) >= fbs[k].at) { sys_fb_dump(s, fbs[k].file); fbs[k].at = 0; }
         if (!win_c0 && cpu_now(&s->cpu) >= MS(3000)) {
@@ -1040,6 +1255,7 @@ int main(int argc, char **argv)
             if (g_audioload) { g_audio_t0 = win_c0; g_audio_idle0 = s->idle_cycles; }
         }
         uint64_t n = sys_run(s, step);
+        if (g_live && live_poll(s, &live_next)) break;
         uint32_t pc = s->cpu.pc;
         if (win_c0) {   /* load estimate: PC samples outside the OS idle paths (IDLE, scheduler poll) */
             int idle = pc == 0x1181A8C4u || pc == 0xC00B8C80u || (pc >= 0xC00D2D82u && pc < 0xC00D2D9Cu) || (pc >= 0xC00E0780u && pc < 0xC00E07E0u);
@@ -1060,6 +1276,14 @@ int main(int argc, char **argv)
         if (n == 0) break;
     }
     c6x_cpu *c = &s->cpu;
+    {   /* C6X_DUMPREG=ADDR,ADDR,... prints those words after the run */
+        const char *e = getenv("C6X_DUMPREG");
+        while (e && *e) {
+            char *end; uint32_t a = (uint32_t)strtoul(e, &end, 16);
+            printf("REG %08X = %08X\n", a, mem_rd(&s->mem, a, 4));
+            e = *end ? end + 1 : end;
+        }
+    }
     printf("time=%.3fs cycles=%llu (stall %llu) packets=%llu insns=%llu pc=%08X idle=%d halted=%d bp=%d\n",
            sys_wall(s), (unsigned long long)cpu_now(c), (unsigned long long)c->stall_total,
            (unsigned long long)c->packets, (unsigned long long)c->insns, c->pc, c->idle, c->halted, c->bp_hit);
@@ -1080,6 +1304,7 @@ int main(int argc, char **argv)
         printf("hot PCs:\n");
         for (int k = 0; k < 20 && top[k].n; k++) printf("  %08X  %u\n", top[k].pc, top[k].n);
         sys_report_mmio(s, stdout);
+        if (g_sys_c66) am57_report(s, stdout);
     }
     printf("LCD: cmds=%u data=%u contrast=%u  LED(GPIO0)=%u\n", s->lcd_cmds, s->lcd_data, s->lcd_contrast, s->gpio_out[0] & 1);
     if (bootlogf) {

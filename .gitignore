@@ -52,3 +52,6 @@ _zoom000_hits.txt
 
 # data table used by tests/intr
 !tests/intr/names.txt
+
+# local runs (firmware parts, outputs)
+run/

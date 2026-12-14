@@ -27,7 +27,7 @@ void cpu_init(c6x_cpu *c, c6x_mem *m)
 {
     memset(c, 0, sizeof *c);
     c->mem = m;
-    c->dc_mask = (1u << 14) - 1;
+    c->dc_mask = (1u << 16) - 1;
     c->dc = calloc(c->dc_mask + 1, sizeof(c6x_packet));
     for (uint32_t i = 0; i <= c->dc_mask; i++) c->dc[i].addr = 0xFFFFFFFFu;
     for (int i = 0; i < 64; i++) ctrl_map[i] = CR_REP;
@@ -244,8 +244,10 @@ static void mark_code(c6x_cpu *c, c6x_packet *p, int i, uint32_t addr)
 
 c6x_packet *cpu_fetch_packet(c6x_cpu *c, uint32_t pc)
 {
-    c6x_packet *p = &c->dc[(pc >> 1) & c->dc_mask];
+    c6x_packet *p = &c->dc[(pc >> 1) & c->dc_mask];   /* hashed: code 32 KB apart must not collide */
     if (p->addr == pc && packet_valid(p)) return p;
+    c->dc_miss++;
+    if (p->addr == pc) c->dc_stale++;
     p->addr = 0xFFFFFFFFu;
     uint32_t a = pc;
     int n = 0;

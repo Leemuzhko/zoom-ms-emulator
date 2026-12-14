@@ -25,6 +25,9 @@ typedef struct c6x_cache {
     uint32_t l2_tag[L2_MAXSETS][4];
     uint8_t l2_dirty[L2_MAXSETS][4], l2_age[L2_MAXSETS][4];
     uint32_t last_fetch;                        /* last L1P line looked up */
+    uint8_t l1p_ext_always;                     /* 1: fetches from MAR=0 memory still allocate in L1P
+                                                   (filled straight from SDRAM, not via L2); 0: every new
+                                                   line is an uncached read (the old behaviour, default) */
 
     /* stall cycles (CPU clocks) */
     int p_l1p_l2;          /* L1P miss served by L2 (SRAM or cache hit) */
