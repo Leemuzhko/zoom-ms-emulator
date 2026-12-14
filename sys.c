@@ -1560,7 +1560,16 @@ int sys_lcd_dump_png(c6x_sys *s, const char *path, int scale)
         raw[y * (w + 1)] = 0;
         for (int x = 0; x < w; x++) {
             uint8_t b = s->lcd_vram[(y / scale) >> 3][4 + x / scale];   /* glass shows controller columns 4..131 */
-            raw[y * (w + 1) + 1 + x] = ((b >> ((y / scale) & 7)) & 1) ? 0 : 255;
+            int lx = x / scale, ly = y / scale;
+            int dark = ((b >> ((y / scale) & 7)) & 1) ? 0 : 255;
+            for (int k = 0; k < s->ui_box_n; k++) {
+                int bx = s->ui_box_x[k], by = s->ui_box_y[k];
+                if (lx >= bx && lx < bx + 20 && ly >= by && ly < by + 15) {
+                    int edge = (lx == bx || lx == bx + 19 || ly == by || ly == by + 15 - 1);
+                    dark = edge ? 0 : 255;
+                }
+            }
+            raw[y * (w + 1) + 1 + x] = (uint8_t)dark;
         }
     }
     uint32_t nblk = (rawlen + 65534) / 65535;
