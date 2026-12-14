@@ -251,6 +251,7 @@ SDRAM 16 бит, CL3, 4 банка, страница 256 слов): 72 такт�
 
 ## Ограничения
 
+- **Платы A3, G3n и G1 FOUR** проверены только в эмуляторе. Железные прогоны и калибровки таймингов относятся к семейству MS; SPI, SDRAM, кэш и частоту ядра для других плат на педали не измеряли.
 - **Задержки памяти откалиброваны под тестовая прошивка на 408 МГц** (`-cachepen 5:3:385:40`,
   L2 и SDRAM в пределах 1–3% от железа). Для других частот и прошивок штрафы
   пересчитывать; смотрите на разницу между вариантами, а не на последний процент.
@@ -627,6 +628,7 @@ The TI SPRUFE8B manual is a Texas Instruments document, not included in the repo
 
 ## Limitations
 
+- **A3, G3n and G1 FOUR boards** are emulator-only. Hardware runs and timing calibrations cover the MS family; SPI, SDRAM, cache and core-clock timings for the other boards were not measured on the pedal.
 - **Memory latencies are calibrated for test image at 408 MHz** (`-cachepen 5:3:385:40`,
   L2 and SDRAM within 1-3% of the hardware). For other frequencies and firmwares
   the penalties must be recalculated; compare variants rather than the last percent.

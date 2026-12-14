@@ -5,6 +5,8 @@ English: [PEDALS.en.md](PEDALS.en.md).
 Всё ниже — результаты эмулятора, а не проверка на железе. Прошивки и дампы в репозиторий
 не входят: нужен свой дамп флеша педали (`-loadflash`) или образ из апдейтера.
 
+**Важно:** A3, G3n и G1 FOUR проверены только в эмуляторе. Железные прогоны только для семейства MS-50G / MS-60B / MS-70CDR. Тайминги SPI, SDRAM, кэша и частоты ядра для A3, G3n и G1 FOUR на педали не измерены; их нельзя считать проверенным фактом железа.
+
 ## Платы (`-board`)
 
 | Плата | Педали | Что проверено на стоковой прошивке |
@@ -59,6 +61,8 @@ English translation. The Russian [PEDALS.md](PEDALS.md) is the source of truth.
 
 Everything below is an emulator result, not a hardware check. Firmwares and dumps are not part of the
 repository: you need your own flash dump of the pedal (`-loadflash`) or an image built from the updater.
+
+**Important:** A3, G3n and G1 FOUR are checked in the emulator only. Hardware runs and timing calibrations were done only for the MS-50G / MS-60B / MS-70CDR family. SPI, SDRAM, cache and core-clock timings for A3, G3n and G1 FOUR have not been measured on the pedal and must not be treated as hardware facts.
 
 ## Boards (`-board`)
 
