@@ -992,7 +992,7 @@ int main(int argc, char **argv)
         uint64_t n = sys_run(s, step);
         uint32_t pc = s->cpu.pc;
         if (win_c0) {   /* load estimate: PC samples outside the OS idle paths (IDLE, scheduler poll) */
-            int idle = pc == 0x1181A8C4u || (pc >= 0xC00D2D82u && pc < 0xC00D2D9Cu) || (pc >= 0xC00E0780u && pc < 0xC00E07E0u);
+            int idle = pc == 0x1181A8C4u || pc == 0xC00B8C80u || (pc >= 0xC00D2D82u && pc < 0xC00D2D9Cu) || (pc >= 0xC00E0780u && pc < 0xC00E07E0u);
             win_samples++; win_idle += idle;
         }
         if (g_watch_on && !g_watch_hit && mem_rd(&s->mem, g_watch_addr, 4) == g_watch_val) {
