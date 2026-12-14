@@ -74,10 +74,6 @@
 #define ORXREG14 { tic6x_operand_xreg, 4, tic6x_rw_read, 1, 4, 0, 0 }
 #define OWREG2 { tic6x_operand_reg, 4, tic6x_rw_write, 2, 2, 0, 0 }
 #define OWREG4 { tic6x_operand_reg, 4, tic6x_rw_write, 4, 4, 0, 0 }
-#define OWREG3 { tic6x_operand_reg, 4, tic6x_rw_write, 3, 3, 0, 0 }      /* local, C66x */
-#define OWREGD3 { tic6x_operand_regpair, 8, tic6x_rw_write, 3, 3, 3, 3 } /* local, C66x */
-#define ORXREGD1 { tic6x_operand_xregpair, 8, tic6x_rw_read, 1, 1, 1, 1 } /* local, C66x */
-#define ORXREGL1 { tic6x_operand_xregpair, 5, tic6x_rw_read, 1, 1, 1, 1 } /* local, C66x */
 #define OWREG9 { tic6x_operand_reg, 4, tic6x_rw_write, 9, 9, 0, 0 }
 #define OWDREG5 { tic6x_operand_dreg, 4, tic6x_rw_write, 5, 5, 0, 0 }
 #define OWTREG5 { tic6x_operand_treg, 4, tic6x_rw_write, 5, 5, 0, 0 }
@@ -3586,97 +3582,6 @@ INSNE(zero, d_sub, d, 1_or_2_src, 1cycle, C62X,
       OP1(OWREG1),
       ENC4(ENC(s, fu, 0), ENC(src2, reg_unused, 0), ENC(src1, reg_unused, 0),
 	   ENC(dst, reg, 0)))
-
-/* C66x instructions found in G11 DSP_C66x.out 2.00 (dis6x 8.5 -mv6600 encodings; latencies from its
-   compiler schedule: FADD/FSUB SP and DP 3 cycles, FMPYDP and DMPYSP 4, DINTSP 3, DADD / DSADD 1). */
-INSN(faddsp, l, 1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x3c)),
-     OP3(ORREG1, ORXREG1, OWREG3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(faddsp, s, l_1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x74)),
-     OP3(ORREG1, ORXREG1, OWREG3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fsubsp, l, 1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x3d)),
-     OP3(ORREG1, ORXREG1, OWREG3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fsubsp, s, l_1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x76)),
-     OP3(ORREG1, ORXREG1, OWREG3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fadddp, l, 1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x58)),
-     OP3(ORREGD1, ORXREGD1, OWREGD3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fadddp, s, 1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x0c)),
-     OP3(ORREGD1, ORXREGD1, OWREGD3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fsubdp, l, 1_or_2_src, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x59)),
-     OP3(ORREGD1, ORXREGD1, OWREGD3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(fmpydp, m, compound, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x0f)),
-     OP3(ORREGD1, ORXREGD1, OWREGD4),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dadd, l, 1_or_2_src, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x22)),
-     OP3(OACST, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, scst, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dadd, s, 1_or_2_src, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x21)),
-     OP3(OACST, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, scst, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dintsp, l, unary, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x17)),
-     OP2(ORXREGD1, OWREGD3),
-     ENC4(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src2, reg, 0), ENC(dst, reg, 1)))
-INSN(dsadd, l, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x13)),
-     OP3(ORREGD1, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(daddsp, l, 1_or_2_src_noncond, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x3c)),
-     OP3(ORREGD1, ORXREGD1, OWREGD3),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSNE(nop, mfence, nfu, mfence, nop, C674X, 0,
-      FIX1(FIX(s, 0)),
-      OP0(),
-      ENC0())
-INSNE(nop, mark, nfu, mark, nop, C674X, 0,
-      FIX1(FIX(s, 0)),
-      OP0(),
-      ENC0())
-INSN(dand, l, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x7b)),
-     OP3(ORREGD1, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dor, l, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x7f)),
-     OP3(ORREGD1, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dxor, l, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x6f)),
-     OP3(ORREGD1, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSNE(dxor, s5, l, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x6e)),
-     OP3(OACST, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, scst, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSN(dor, s, 1_or_2_src_noncond, 1cycle, C674X, 0,
-     FIX1(FIX(op, 0x1b)),
-     OP3(ORREGD1, ORXREGD1, OWREGD1),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
-INSNE(shl, c66_xl, s, 1_or_2_src, 1cycle, C674X, 0,
-      FIX2(FIX(op, 0x31), FIX(x, 1)),
-      OP3(ORXREGL1, ORREG1, OWREGL1),
-      ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src2, reg, 0), ENC(src1, reg, 1), ENC(dst, reg, 2)))
-INSN(dmpysp, m, mpy_noncond, 4cycle, C674X, 0,
-     FIX1(FIX(op, 0x1c)),
-     OP3(ORREGD1, ORXREGD1, OWREGD4),
-     ENC5(ENC(s, fu, 0), ENC(x, xpath, 0), ENC(src1, reg, 0), ENC(src2, reg, 1), ENC(dst, reg, 2)))
 
 #undef TIC6X_INSN_C64X_AND_C67X
 #undef tic6x_insn_format_nfu_s_branch_nop_cst

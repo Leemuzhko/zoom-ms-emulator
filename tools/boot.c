@@ -69,7 +69,6 @@
      -call ADDR          log every entry into ADDR: cycle, PC, return address, A4/B4
      -audioload          measure cycles in the L2 ZDL audio dispatcher (after 3 s)
      -watch ADDR:VAL     log (and stop) when the 32-bit word at ADDR equals VAL
-     -midi MS:HEX        G11: send MIDI bytes host -> DSP over rpmsg/MessageQ at pedal time MS
      -poke MS:ADDR:VAL   write a 32-bit word at pedal time MS (diagnostic stand-in for an input not modelled)
      -mmiohist           summarize mmio.txt by register address (use with -m)
      -regtrace FILE      log every register write: cycle, reg, old->new, PC (regtrace file)
@@ -116,7 +115,6 @@
 #include <string.h>
 #include "../sys.h"
 #include "../zdl.h"
-#include "../am57.h"
 
 static double g_cyc_per_ms = 300000.0;   /* set by -mhz */
 #define MS(x) ((uint64_t)((x) * g_cyc_per_ms))
@@ -132,11 +130,9 @@ static FILE *textwatchf;                    /* -textwatch */
 static uint8_t g_twpat[64]; static int g_twpat_len;
 static uint8_t g_twbuf[64]; static int g_twbuf_n;
 static int g_cachepen[4] = { -1, -1, -1, -1 };  /* -cachepen overrides: 1D->2SRAM, 1D->2C, L2 fill, uncached */
-static FILE *callf;
+static FILE *callf;                       /* -call */
 static struct { uint64_t at; uint32_t addr, val; } g_pokes[16];   /* -poke */
 static int g_npokes;
-static struct { uint64_t at; uint8_t b[256]; int n; } g_midis[16];   /* -midi */
-static int g_nmidis;                       /* -call */
 static FILE *bootlogf;                    /* -bootlog */
 static uint32_t g_calls[16]; static int g_ncalls;
 static uint64_t g_prof_from, g_prof_to;   /* -prof window, CPU cycles */
@@ -677,9 +673,8 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-sdramgarbage")) sdram_garbage = 1;
     for (int i = 1; i + 1 < argc; i++)          /* options needed before sys_create */
         if (!strcmp(argv[i], "-board")) {
-            if (!sys_board_sdram_mb(argv[i + 1])) { fprintf(stderr, "unknown board %s (ms, a3, g3, g3n, msp, g1four, g11)\n", argv[i + 1]); return 1; }
+            if (!sys_board_sdram_mb(argv[i + 1])) { fprintf(stderr, "unknown board %s (ms, a3, g3n, g1four)\n", argv[i + 1]); return 1; }
             g_sys_sdram_mb = (uint32_t)sys_board_sdram_mb(argv[i + 1]);
-            if (!strcmp(argv[i + 1], "g11")) g_sys_c66 = 1;
         }
     for (int i = 1; i + 1 < argc; i++)
         if (!strcmp(argv[i], "-sdram")) g_sys_sdram_mb = (uint32_t)atoi(argv[i + 1]);
@@ -790,14 +785,6 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-adclog")) s->adcf = fopen("adc_trace.log", "w");
         else if (!strcmp(a, "-evlog")) s->evf = fopen("ev_trace.log", "w");
         else if (!strcmp(a, "-q")) quiet = 1;
-        else if (!strcmp(a, "-midi") && i + 1 < argc && g_nmidis < 16) {   /* -midi MS:HEX host -> DSP MIDI over rpmsg (G11) */
-            double ms; const char *h = strchr(argv[++i], ':');
-            if (h && sscanf(argv[i], "%lf", &ms) == 1) {
-                int n = 0; h++;
-                while (h[0] && h[1] && n < 256) { unsigned v; if (sscanf(h, "%2x", &v) != 1) break; g_midis[g_nmidis].b[n++] = (uint8_t)v; h += 2; }
-                g_midis[g_nmidis].at = (uint64_t)(ms * g_cyc_per_ms); g_midis[g_nmidis].n = n; g_nmidis++;
-            }
-        }
         else if (!strcmp(a, "-poke") && i + 1 < argc && g_npokes < 16) {   /* -poke MS:ADDR:VAL writes a word at pedal time MS */
             double ms; unsigned ad, v;
             if (sscanf(argv[++i], "%lf:%x:%x", &ms, &ad, &v) == 3) { g_pokes[g_npokes].at = (uint64_t)(ms * g_cyc_per_ms); g_pokes[g_npokes].addr = ad; g_pokes[g_npokes].val = v; g_npokes++; }
@@ -845,9 +832,8 @@ int main(int argc, char **argv)
             s->asp.gen_freq = atof(argv[++i]);
             s->asp.gen_amp = atof(argv[++i]);
         } else if (!strcmp(a, "-usb")) {
-            /* cable detect GPIO 78 (low = connected on MS; A3: high = connected) */
+            /* cable detect GPIO 78 on A3: high = connected (board ms keeps the upstream input level) */
             if (!strcmp(s->board, "a3")) s->gpio_in[78 >> 5] |= 1u << (78 & 31);
-            else if (!s->board[0] || !strcmp(s->board, "ms")) s->gpio_in[78 >> 5] &= ~(1u << (78 & 31));
             usb_init(s);
         } else if (!strcmp(a, "-winhost")) {
             if (!s->usb.enabled) usb_init(s);
@@ -1240,8 +1226,6 @@ int main(int argc, char **argv)
         }
         for (int k = 0; k < nsnaps; k++)
             if (snaps[k].at && cpu_now(&s->cpu) >= snaps[k].at) { sys_lcd_dump_png(s, snaps[k].file, 3); snaps[k].at = 0; }
-        for (int k = 0; k < g_nmidis; k++)
-            if (g_midis[k].at && cpu_now(&s->cpu) >= g_midis[k].at) { am57_host_midi(s, g_midis[k].b, g_midis[k].n); g_midis[k].at = 0; }
         for (int k = 0; k < g_npokes; k++)
             if (g_pokes[k].at && cpu_now(&s->cpu) >= g_pokes[k].at) {
                 mem_wr(&s->mem, g_pokes[k].addr, 4, g_pokes[k].val);
@@ -1304,7 +1288,6 @@ int main(int argc, char **argv)
         printf("hot PCs:\n");
         for (int k = 0; k < 20 && top[k].n; k++) printf("  %08X  %u\n", top[k].pc, top[k].n);
         sys_report_mmio(s, stdout);
-        if (g_sys_c66) am57_report(s, stdout);
     }
     printf("LCD: cmds=%u data=%u contrast=%u  LED(GPIO0)=%u\n", s->lcd_cmds, s->lcd_data, s->lcd_contrast, s->gpio_out[0] & 1);
     if (bootlogf) {

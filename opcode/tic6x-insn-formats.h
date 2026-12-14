@@ -351,10 +351,6 @@ FMT(m_unary, 32, 0xf0, 0xffc,
 FMT(m_mpy, 32, 0x0, 0x7c,
     CFLDS6(FLD(s, 1, 1), FLD(op, 7, 5), FLD(x, 12, 1), FLD(src1, 13, 5),
 	   FLD(src2, 18, 5), FLD(dst, 23, 5)))
-/* local, C66x: m_mpy with creg = 0, z = 1 (DMPYSP) */
-FMT(m_mpy_noncond, 32, 0x10000000, 0xf000007c,
-    NFLDS6(FLD(s, 1, 1), FLD(op, 7, 5), FLD(x, 12, 1), FLD(src1, 13, 5),
-	   FLD(src2, 18, 5), FLD(dst, 23, 5)))
 
 /* Appendix E 16-bit formats will go here.  */
 FMT(m_m3_sat_0, 16, SAT(0) | 0x001e, SAT(1) | 0x001e,
@@ -368,10 +364,6 @@ FMT(m_m3_sat_1, 16, SAT(1) | 0x001e, SAT(1) | 0x001e,
 
 FMT(s_1_or_2_src, 32, 0x20, 0x3c,
     CFLDS6(FLD(s, 1, 1), FLD(op, 6, 6), FLD(x, 12, 1), FLD(src1, 13, 5),
-	   FLD(src2, 18, 5), FLD(dst, 23 ,5)))
-/* local, C66x: s_1_or_2_src with creg = 0, z = 1 (DOR .S) */
-FMT(s_1_or_2_src_noncond, 32, 0x10000020, 0xf000003c,
-    NFLDS6(FLD(s, 1, 1), FLD(op, 6, 6), FLD(x, 12, 1), FLD(src1, 13, 5),
 	   FLD(src2, 18, 5), FLD(dst, 23 ,5)))
 FMT(s_ext_1_or_2_src, 32, 0xc30, 0xc3c,
     CFLDS6(FLD(s, 1, 1), FLD(op, 6, 4), FLD(x, 12, 1), FLD(src1, 13, 5),
@@ -533,11 +525,6 @@ FMT(nfu_nop_idle, 32, 0x00000000, 0xfffe1ffc,
 /* No-unit formats missing from Appendix H (given the NOP and IDLE
    correction).  */
 FMT(nfu_dint, 32, 0x10004000, 0xfffffffc,
-    NFLDS1(FLD(s, 1, 1)))
-/* local, C66x: MFENCE and MARK 0 (no effect in the emulator: memory is in order) */
-FMT(nfu_mfence, 32, 0x10008000, 0xfffffffc,
-    NFLDS1(FLD(s, 1, 1)))
-FMT(nfu_mark, 32, 0x1001c000, 0xfffffffc,
     NFLDS1(FLD(s, 1, 1)))
 FMT(nfu_rint, 32, 0x10006000, 0xfffffffc,
     NFLDS1(FLD(s, 1, 1)))

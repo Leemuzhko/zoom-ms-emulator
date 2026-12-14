@@ -238,19 +238,6 @@ enum {
     S_XPND2,
     S_XPND4,
     S_ZERO,
-    S_FADDSP,
-    S_FSUBSP,
-    S_FADDDP,
-    S_FSUBDP,
-    S_FMPYDP,
-    S_DADD,
-    S_DINTSP,
-    S_DSADD,
-    S_DADDSP,
-    S_DMPYSP,
-    S_DAND,
-    S_DOR,
-    S_DXOR,
     S_COUNT
 };
 static const char *const sem_names[] = {
@@ -490,18 +477,5 @@ static const char *const sem_names[] = {
     "xpnd2",
     "xpnd4",
     "zero",
-    "faddsp",
-    "fsubsp",
-    "fadddp",
-    "fsubdp",
-    "fmpydp",
-    "dadd",
-    "dintsp",
-    "dsadd",
-    "daddsp",
-    "dmpysp",
-    "dand",
-    "dor",
-    "dxor",
 };
 #endif

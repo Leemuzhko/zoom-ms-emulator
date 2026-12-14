@@ -18,8 +18,8 @@ English: [CONTRIBUTING.en.md](CONTRIBUTING.en.md).
 ## Сборка
 
 ```
-zig cc -O2 -std=gnu11 -Iopcode -o build/c6xboot.exe tools/boot.c zdl.c cpu.c exec.c decode.c mem.c ais.c cache.c sys.c usb.c elf.c am57.c
-zig cc -O2 -std=gnu11 -Iopcode -o build/c6xzdl.exe tools/zdlstand.c zdl.c cpu.c exec.c decode.c mem.c ais.c cache.c sys.c usb.c elf.c am57.c
+zig cc -O2 -std=gnu11 -Iopcode -o build/c6xboot.exe tools/boot.c zdl.c cpu.c exec.c decode.c mem.c ais.c cache.c sys.c usb.c
+zig cc -O2 -std=gnu11 -Iopcode -o build/c6xzdl.exe tools/zdlstand.c zdl.c elf.c cpu.c exec.c decode.c mem.c ais.c cache.c sys.c usb.c
 ```
 
 ## Лицензия

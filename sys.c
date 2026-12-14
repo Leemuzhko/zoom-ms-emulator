@@ -6,8 +6,6 @@
 #include <math.h>
 #include "sys.h"
 #include "ais.h"
-#include "elf.h"
-#include "am57.h"
 
 #define R(off) s->mmio[((off) - MMIO_BASE) >> 2]
 
@@ -62,7 +60,7 @@ static void sys_event(c6x_sys *s, int e)
 void sys_raise_event(c6x_sys *s, int e) { sys_event(s, e); }
 
 static void spi0_dma_pump(c6x_sys *s);   /* SPI0 EDMA events 14 / 15 (deferred to the next sys_run slice) */
-static void spi1_dma_pump(c6x_sys *s);   /* SPI1 EDMA events 18 / 19 (MS+) */
+static void spi1_dma_pump(c6x_sys *s);   /* SPI1 EDMA events 18 / 19 (G1 FOUR) */
 
 /* ---------------- EDMA3 ---------------- */
 #define EDMA_CC 0x01C00000u
@@ -70,8 +68,7 @@ static void spi1_dma_pump(c6x_sys *s);   /* SPI1 EDMA events 18 / 19 (MS+) */
 
 static void edma_irq_eval(c6x_sys *s)
 {
-    if (s->edma.ipr & s->edma.ier) sys_event(s, g_sys_c66 ? 43 : 8);   /* EDMA3_CC0_INT1 (DSP region); g11 DSP1 EDMA via IRQ crossbar
-                                                                       source 319 -> DSP instance 12 = event 43 (XBAR_DspIrqConfigure in EDMA_init) */
+    if (s->edma.ipr & s->edma.ier) sys_event(s, 8);   /* EDMA3_CC0_INT1 (DSP region) */
 }
 
 static void edma_copy(c6x_sys *s, uint32_t dst, uint32_t src, uint32_t n)
@@ -182,7 +179,7 @@ static void edma_reg_write(c6x_sys *s, uint32_t off, uint32_t v)
     switch (off) {
     case 0x08: s->edma.er &= ~v; break;                 /* ECR */
     case 0x10: for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* ESR */
-    case 0x18: if (!s->msp && !s->g3n_spi0) for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* CER: read-only on the chip (kept as a trigger on board ms only) */
+    case 0x18: if (!s->g3n_spi0) for (int b = 0; b < 32; b++) if (v & (1u << b)) edma_trigger(s, b); break; /* CER: read-only on the chip (kept as a trigger on board ms only) */
     case 0x28: s->edma.eer &= ~v; break;                /* EECR */
     case 0x30: s->edma.eer |= v; if (v & 0xC000u) spi0_dma_pump(s); if (v & 0xC0000u) spi1_dma_pump(s); break;   /* EESR */
     case 0x40: s->edma.ser &= ~v; break;                /* SECR */
@@ -191,32 +188,6 @@ static void edma_reg_write(c6x_sys *s, uint32_t off, uint32_t v)
     case 0x70: s->edma.ipr &= ~v; break;                /* ICR */
     case 0x78: edma_irq_eval(s); break;                 /* IEVAL */
     }
-}
-
-/* local, g11: McSPI DMA. The EDMA channels serving a McSPI channel are found by their PaRAM (dst = TX register,
-   src = RX register); each TX word is followed by one RX word, as the McSPI requests them. */
-static void g11_spi_dma_pump(c6x_sys *s)
-{
-    for (int inst = 0; inst < 4; inst++)
-        for (int ch = 0; ch < 4; ch++) {
-            uint32_t txa, rxa;
-            int m = am57_spi_dma(s, inst, ch, &txa, &rxa);
-            if (!m) continue;
-            int tx = -1, rx = -1;
-            for (int c = 0; c < 32; c++) {
-                if (!(s->edma.eer & (1u << c))) continue;
-                uint32_t p = PARAM(c);
-                if ((m & 1) && R(p + 12) == txa && (R(p + 8) & 0xFFFF)) tx = c;
-                if ((m & 2) && R(p + 4) == rxa && (R(p + 8) & 0xFFFF)) rx = c;
-            }
-            for (int k = 0; k < 65536; k++) {
-                int moved = 0;
-                if (tx >= 0 && (R(PARAM(tx) + 8) & 0xFFFF) && R(PARAM(tx) + 12) == txa) { edma_event(s, tx); moved = 1; }
-                else if (tx < 0 && rx >= 0) break;                       /* RX alone waits for a TX word */
-                if (rx >= 0 && (R(PARAM(rx) + 8) & 0xFFFF) && R(PARAM(rx) + 4) == rxa) { edma_event(s, rx); moved = 1; }
-                if (!moved) break;
-            }
-        }
 }
 
 /* ---------------- McASP0 ---------------- */
@@ -243,91 +214,8 @@ static int16_t asp_input_sample(c6x_sys *s, int ch)
     return 0;
 }
 
-/* McASP AFIFO, board g11 only (G11 McASP1 runs through its FIFO: WFIFOCTL / RFIFOCTL at +0x1000 / +0x1008 on AM57).
-   The write FIFO asks the EDMA for WNUMEVT words while it has room, also before the serializers start;
-   each frame slot takes WNUMDMA words (one per TX serializer). The read FIFO gets one word per RX
-   serializer each slot and asks for RNUMEVT words. Depth 256 words each. */
-#define AF_DEPTH 256
-static struct { uint32_t w[AF_DEPTH]; int wh, wn; uint32_t r[AF_DEPTH]; int rh, rn; int busy; } af;
-#define WFIFOCTL R(0x01D01000)
-#define RFIFOCTL R(0x01D01008)
-
-static void af_pump(c6x_sys *s)
-{
-    if (af.busy) return;
-    af.busy = 1;
-    uint32_t w = WFIFOCTL, r = RFIFOCTL;
-    int wev = (w >> 8) & 0xFF, rev = (r >> 8) & 0xFF;
-    if (wev <= 0) wev = 1;
-    if (rev <= 0) rev = 1;
-    for (int g = 0; (w & 0x10000) && g < AF_DEPTH && AF_DEPTH - af.wn >= wev; g++) {
-        int before = af.wn;
-        edma_event(s, 1);
-        if (af.wn == before) break;                    /* channel not enabled or no transfer */
-    }
-    for (int g = 0; (r & 0x10000) && g < AF_DEPTH && af.rn >= rev; g++) {
-        int before = af.rn;
-        edma_event(s, 0);                              /* g11: RX on EDMA channel 0, TX on 1 (PaRAM as the firmware sets them) */
-        if (af.rn == before) break;
-    }
-    af.busy = 0;
-    static int aflog = -1;
-    if (aflog < 0) aflog = getenv("C6X_AFLOG") != NULL;
-    if (aflog && (w & 0x10000)) { static int n; if (n++ < 20) fprintf(stderr, "AFIFO pump wn=%d rn=%d src1=%08X\n", af.wn, af.rn, R(0x01C04024)); }
-}
-
-static void af_write(c6x_sys *s, uint32_t v)
-{
-    (void)s;
-    if (af.wn < AF_DEPTH) { af.w[(af.wh + af.wn) % AF_DEPTH] = v; af.wn++; }
-}
-
-static uint32_t af_read(c6x_sys *s)
-{
-    (void)s;
-    if (!af.rn) return 0;
-    uint32_t v = af.r[af.rh]; af.rh = (af.rh + 1) % AF_DEPTH; af.rn--;
-    return v;
-}
-
-static void asp_slot_fifo(c6x_sys *s, int ch)
-{
-    if (s->asp.xrun) {
-        int n = WFIFOCTL & 0xFF; if (n <= 0) n = 1;
-        if (af.wn >= n) {
-            static int dbg = -1; static uint32_t mx[8]; static uint64_t cnt;
-            if (dbg < 0) dbg = getenv("C6X_AFLOG") != NULL;
-            int16_t v = (int16_t)(af.w[af.wh] >> 16);
-            for (int k = 0; k < n; k++) {
-                if (dbg && k < 8) { int32_t x = (int32_t)af.w[af.wh]; uint32_t ax = x < 0 ? (uint32_t)-x : (uint32_t)x; if (ax > mx[k]) mx[k] = ax; }
-                af.wh = (af.wh + 1) % AF_DEPTH; af.wn--;
-            }
-            if (dbg && ++cnt % 88200 == 0) fprintf(stderr, "AFIFO tx max %08X %08X %08X %08X\n", mx[0], mx[1], mx[2], mx[3]);
-            if (s->asp.nout < s->asp.capout) s->asp.out[s->asp.nout++] = v;
-        } else {
-            s->asp.underruns++;
-            R(ASP + 0xC0) |= 1;
-            if (s->asp.nout < s->asp.capout) s->asp.out[s->asp.nout++] = 0;
-        }
-    }
-    if (s->asp.rrun) {
-        int16_t main_in = asp_input_sample(s, ch);
-        int got = 0;
-        for (int k = 0; k < 16; k++) {
-            if ((R(ASP + 0x180 + 4 * k) & 3) != 2) continue;
-            static int inmask = -1;
-            if (inmask < 0) { const char *e = getenv("C6X_G11RXMASK"); inmask = e ? (int)strtol(e, NULL, 0) : 1; }
-            uint32_t v = (inmask >> got) & 1 ? (uint32_t)(int32_t)main_in << 16 : 0;   /* C6X_G11RXMASK: RX serializers (in order) fed with the input, default the first */
-            got++;
-            if (af.rn < AF_DEPTH) { af.r[(af.rh + af.rn) % AF_DEPTH] = v; af.rn++; } else { s->asp.overruns++; R(ASP + 0x80) |= 1; }
-        }
-    }
-    af_pump(s);
-}
-
 static void asp_slot(c6x_sys *s)
 {
-    if (g_sys_c66) { int ch = s->asp.slot & 1; s->asp.slot++; asp_slot_fifo(s, ch); return; }
     int ch = s->asp.slot & 1;
     s->asp.slot++;
     if (s->asp.xrun) {
@@ -372,7 +260,7 @@ static void asp_slot(c6x_sys *s)
 static void asp_gblctl(c6x_sys *s, uint32_t oldx)
 {
     uint32_t x = R(ASP + 0xA0), r = R(ASP + 0x60);
-    if (!g_sys_c66 && (x & (1u << 10)) && !(oldx & (1u << 10))) {   /* XSRCLR: XBUF empty, request data (g11: the AFIFO asks) */
+    if ((x & (1u << 10)) && !(oldx & (1u << 10))) {   /* XSRCLR: XBUF empty, request data */
         s->asp.xdata = 1;
         edma_event(s, 1);
     }
@@ -566,34 +454,6 @@ static void lcd_byte(c6x_sys *s, uint8_t b, int data)
 static int gpio_bit(c6x_sys *s, int pin) { return (s->gpio_out[pin >> 5] >> (pin & 31)) & 1; }
 
 /* multi-display boards */
-/* MS+ display controller (ST75256-like command set as the MS80 MAIN uses it): 30 / 31 extension,
-   15 column start end, 75 page start end, 5C memory write, data one byte = 8 rows of one column. */
-static void msp_lcd_byte(c6x_sys *s, uint8_t b, int data)
-{
-    if (!data) {
-        s->lcd_cmds++;
-        { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_LCDLOG") != NULL;
-          if (dbg && n < 60) { n++; fprintf(stderr, "LCDC %.3f ms c=%02X ext=%d\n", sys_wall(s) * 1000.0, b, s->msp_ext); } }
-        s->msp_write = 0; s->msp_argn = 0;
-        if (b == 0x30 || b == 0x31) { s->msp_ext = b & 1; s->msp_cmd = 0; return; }
-        s->msp_cmd = s->msp_ext ? 0x100 | b : b;
-        if (s->msp_cmd == 0x5C) { s->msp_write = 1; s->msp_col = s->msp_c0; s->msp_page = s->msp_p0; }
-        return;
-    }
-    s->lcd_data++;
-    { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_LCDLOG") != NULL;
-      if (dbg && b && n < 30) { n++; fprintf(stderr, "LCDD %.3f ms b=%02X write=%d page=%d col=%d c0=%d c1=%d p0=%d p1=%d\n", sys_wall(s) * 1000.0, b, s->msp_write, s->msp_page, s->msp_col, s->msp_c0, s->msp_c1, s->msp_p0, s->msp_p1); } }
-    if (s->msp_write) {
-        if (s->msp_page < 16 && s->msp_col < 160) s->msp_vram[s->msp_page][s->msp_col] = b;
-        if (++s->msp_col > s->msp_c1) { s->msp_col = s->msp_c0; if (++s->msp_page > s->msp_p1) s->msp_page = s->msp_p0; }
-        return;
-    }
-    if (s->msp_cmd == 0x15) { if (s->msp_argn == 0) s->msp_c0 = b; else if (s->msp_argn == 1) s->msp_c1 = b; }
-    else if (s->msp_cmd == 0x75) { if (s->msp_argn == 0) s->msp_p0 = b; else if (s->msp_argn == 1) s->msp_p1 = b; }
-    else if (s->msp_cmd == 0x81 && s->msp_argn == 0) s->lcd_contrast = b & 63;
-    s->msp_argn++;
-}
-
 static int lcd_unit_selected(c6x_sys *s)
 {
     for (int u = 0; u < s->lcd_nunits; u++) {
@@ -624,10 +484,7 @@ int sys_board_sdram_mb(const char *name)
 {
     if (!strcmp(name, "ms") || !strcmp(name, "a3")) return 8;
     if (!strcmp(name, "g3n")) return 16;
-    if (!strcmp(name, "msp")) return 8;
     if (!strcmp(name, "g1four")) return 8;
-    if (!strcmp(name, "g3")) return 8;
-    if (!strcmp(name, "g11")) return 256;   /* AM5708 C66x DSP1, DDR window 0x90000000 */
     return 0;
 }
 
@@ -641,12 +498,6 @@ int sys_set_board(c6x_sys *s, const char *name)
         s->gpio_in[0] |= 0xFu;                /* BODY: all contacts open (active low) */
         s->gpio_in[1] = (s->gpio_in[1] & ~(3u << 6)) | (2u << 6);   /* PICKUP FLAT: GPIO38 = 0, 39 = 1 */
     }
-    if (!strcmp(name, "g3")) {                /* G3 / G3X / B3: three displays on SPI0, CS GPIO 89 / 90 / 91, C/D 37; flash as MS */
-        s->lcd_nunits = 3; s->lcd_unit_pages = 8;
-        s->lcd_unit_cs[0] = 89; s->lcd_unit_cs[1] = 90; s->lcd_unit_cs[2] = 91;
-        s->lcd_cur = 0; s->lcd_cs_pin = -1; s->lcd_dc_pin = 37; s->hwclose = 0;
-        s->g3_uart = 1; s->g3_adc[0] = 0; s->g3_adc[1] = 1023; s->g3_adc[2] = 0;   /* CONTROL IN, battery full, pedal */
-    }
     if (!strcmp(name, "g1four")) {            /* G1 FOUR / B1X FOUR: flash on SPI0 as G3n. Display 128 x 64 (SH1106-like: pages B0..B7,
                                                  columns from 4) on SPI0 too, CS GPIO 91 low, D/C GPIO 92 (1 = data), reset 64: the MAIN's
                                                  SPI0 words while GPIO 91 is low are AE, B0, 04, 10 ... (emulator result 2026-12-13).
@@ -656,35 +507,6 @@ int sys_set_board(c6x_sys *s, const char *name)
         for (int k = 0; k < 5; k++) s->gpio_in[k] = 0xFFFFFFFFu;
         s->gpio_in[0] &= ~((1u << 3) | (1u << 5));   /* G1FOUR.md: BOOT update only when GPIO 3 and 5 read 0 and others 1: keep 3 / 5 high */
         s->gpio_in[0] |= (1u << 3) | (1u << 5);
-    }
-    if (!strcmp(name, "msp")) {               /* MS-80IR+ */
-        s->msp = 1; s->spi1_lcd = 1;
-        s->lcd_cs_pin = -1;
-        s->flash_size = 8 * 1024 * 1024;      /* W25Q64, JEDEC EF 40 17, SPI1 CS GPIO 93 */
-        s->flash = realloc(s->flash, s->flash_size);
-        memset(s->flash, 0xFF, s->flash_size);
-        s->flash_jedec[0] = 0xEF; s->flash_jedec[1] = 0x40; s->flash_jedec[2] = 0x17;
-        for (int k = 0; k < 5; k++) s->gpio_in[k] = 0xFFFFFFFFu;   /* keys active low: released */
-        {   /* model straps code = GPIO61 + 2*GPIO57 + 4*GPIO58: 0 50G+, 1 60B+, 3 70CDR+, 4 80IR+ (default; C6X_MSP_MODEL) */
-            const char *e = getenv("C6X_MSP_MODEL"); int code = e ? atoi(e) : 4;
-            int pins[3] = { 61, 57, 58 };
-            for (int k = 0; k < 3; k++) {
-                if ((code >> k) & 1) s->gpio_in[pins[k] >> 5] |= 1u << (pins[k] & 31);
-                else s->gpio_in[pins[k] >> 5] &= ~(1u << (pins[k] & 31));
-            }
-        }
-        s->hwclose = 0;
-        s->spi1_timing = 1;
-        s->spi0_slow = 1;
-        s->fl_fast_dummy = 1;
-    }
-    if (!strcmp(name, "g11")) {               /* AM5708 C66x DSP1 (G11 DSP_C66x.out), no C6748 peripherals */
-        s->cpu_hz = 750000000;                /* DSP1 at OPP_NOM (assumed) */
-        s->hwclose = 0;
-        s->cpu.cache = NULL;                  /* the C674x cache model does not describe the C66x CorePac */
-        s->flash_size = 16 * 1024 * 1024;     /* DSP SPI NOR (16 MiB dump) */
-        s->flash = realloc(s->flash, s->flash_size);
-        memset(s->flash, 0xFF, s->flash_size);
     }
     if (!strcmp(name, "g3n")) {               /* three 128 x 32 on SPI0, CS 24/25/26, C/D 37, reset 66 */
         s->lcd_nunits = 3; s->lcd_unit_pages = 4; s->g3n_spi0 = 1;
@@ -717,14 +539,6 @@ int sys_set_board(c6x_sys *s, const char *name)
 
 int sys_screen(c6x_sys *s, uint8_t *pix, int maxpix, int *w, int *h)
 {
-    if (g_sys_c66) return am57_screen(s, pix, maxpix, w, h);   /* G11 OLEDs */
-    if (s->spi1_lcd && s->lcd_cs_pin < 0) {   /* 160 x 128, page byte = 8 rows, bit 0 on top (MS+; g1four uses the SPI0 display) */
-        if (160 * 128 > maxpix) return -1;
-        for (int y = 0; y < 128; y++)
-            for (int x = 0; x < 160; x++) pix[y * 160 + x] = (s->msp_vram[y >> 3][x] >> (y & 7)) & 1;
-        *w = 160; *h = 128;
-        return 0;
-    }
     int n = s->lcd_nunits ? s->lcd_nunits : 1, rows = s->lcd_nunits ? s->lcd_unit_pages * 8 : 64, gap = 8;
     int W = n * 128 + (n - 1) * gap, H = rows;
     if (W * H > maxpix) return -1;
@@ -779,14 +593,12 @@ static uint8_t flash_byte(c6x_sys *s, uint8_t b)
         return s->fl_status;
     case 0x9F: {   /* Macronix, capacity byte = log2(size): 0x16 = 4 MiB, 0x17 = 8 MiB */
         uint8_t cap = 0; for (uint32_t z = s->flash_size; z > 1; z >>= 1) cap++;
-        const uint8_t id[3] = { s->flash_jedec[0] ? s->flash_jedec[0] : 0xC2, s->flash_jedec[0] ? s->flash_jedec[1] : 0x20,
-                                s->flash_jedec[0] ? s->flash_jedec[2] : cap };
+        const uint8_t id[3] = { 0xC2, 0x20, cap };
         return id[(n - 1) % 3]; }
     case 0x90: case 0xAB: return (n >= 4) ? ((n & 1) ? 0x15 : 0xC2) : 0xFF;
     case 0x03: case 0x0B:                          /* READ / FAST READ */
         if (n <= 3) { s->fl_addr = (s->fl_addr << 8) | b; return out; }
         if (s->fl_cmd == 0x0B && n == 4) return out;
-        if (s->fl_cmd == 0x0B && n == 5 && s->fl_fast_dummy > 1) return out;   /* fitted second dummy (board msp) */
         out = s->flash[s->fl_addr % s->flash_size];
         if ((s->flash_fault & 8) && n >= 5) {        /* long read fails after address/dummy */
             out = 0xFF;
@@ -869,7 +681,6 @@ static void spi0_xfer(c6x_sys *s, uint32_t dat1)
        0 is the reset value the bootloader reads flash with. */
     uint32_t cs_mux = R(0x01C1413C) >> 28;
     int flash_sel = cs_mux == 0 || cs_mux == 1 || (cs_mux == 8 && !lcd_sel && gpio_bit(s, 84) == 0);   /* CS by GPIO 84 (custom firmware) */
-    if (s->msp) flash_sel = 0;                /* MS+ flash is on SPI1 */
     { static int dbg = -1, n; if (dbg < 0) dbg = getenv("C6X_SPISEL") != NULL;
       if (dbg && s->g3n_spi0 && n < 6 && s->spi0_dma_writing) fprintf(stderr, "SELG out=%08X %08X %08X %08X dir=%08X %08X %08X spipc3=%08X dat1=%08X\n",
           s->gpio_out[0], s->gpio_out[1], s->gpio_out[2], s->gpio_out[3], R(0x01E26010), R(0x01E26038), R(0x01E26060), R(0x01C41020), dat1);
@@ -1007,16 +818,6 @@ static void spi0_dma_pump_now(c6x_sys *s)
     busy = 0;
 }
 
-/* MS+ flash select: pad SCS0 / GPIO93 (PINMUX9[3:0]: 1 = SPI1_SCS0 driven by SPIPC or CSNR, else GPIO 93) */
-static int msp_flash_sel(c6x_sys *s, uint32_t dat1)
-{
-    if ((R(0x01C14144) & 0xF) == 1) {
-        int gio = !(R(0x01E12014) & 1);
-        return gio ? !(R(0x01E12020) & 1) : !(dat1 & (1u << 16));
-    }
-    return gpio_bit(s, 93) == 0;
-}
-
 /* SPI1 EDMA (events 18 RX / 19 TX), as spi0_dma_pump */
 static void spi1_dma_pump_now(c6x_sys *s)
 {
@@ -1049,24 +850,9 @@ static void i2c_dma_kick(c6x_sys *s)
     for (uint32_t k = 0; k < n; k++) edma_event(s, ev);
 }
 
-/* G11 McASP1 (CFG 0x48460000 with AFIFO at +0x1000, data port 0x45800000) on the C6748 McASP0 model */
-static uint32_t g11_mcasp_map(uint32_t a)
-{
-    if (a >= 0x48460000u && a < 0x48462000u) return a - 0x48460000u + 0x01D00000u;
-    if (a >= 0x45800000u && a < 0x45801000u) return a - 0x45800000u + 0x01D02000u;
-    return a;
-}
-
 static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
 {
-    if (g_sys_c66 && addr >= 0x01D10000u && addr < 0x01D18000u) addr = addr - 0x01D10000u + 0x01C00000u;   /* DSP1 EDMA3 = C6748 layout */
-    if (g_sys_c66) addr = g11_mcasp_map(addr);
     uint32_t a = addr & ~3u, v;
-    if (g_sys_c66 && a >= 0x20000000u) {                 /* AM5708 L3 / L4 peripherals (board g11) */
-        stat_for(s, a)->reads++;
-        v = am57_read(s, addr);
-        return size == 4 ? v : (v >> (8 * (addr & 3))) & (size == 2 ? 0xFFFFu : 0xFFu);
-    }
     if (a >= 0xB0000000u && a < 0xB0000040u) {          /* EMIFB SDRAM controller */
         stat_for(s, a)->reads++;
         return s->emifb[(a >> 2) & 15];
@@ -1101,11 +887,6 @@ static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
         v = R(a) | (1u << 17);
     } else if (a >= 0x01C11000 && a < 0x01C12000) {    /* PLL0 */
         if (a == 0x01C1113C) v = 0;                      /* PLLSTAT: GOSTAT=0 */
-        else v = R(a);
-    } else if (s->g3_uart && a >= 0x01D0D000 && a < 0x01D0E000) {   /* G3 UART2 panel bridge */
-        uint32_t off = a & 0xFFF;
-        if (off == 0x00) { if (s->u2_n) { v = s->u2_q[s->u2_head]; s->u2_head = (s->u2_head + 1) & 255; s->u2_n--; } else v = 0; }
-        else if (off == 0x14) v = 0x60u | (s->u2_n ? 1u : 0u);   /* LSR: THRE, TEMT, DR */
         else v = R(a);
     } else if ((a >= 0x01C22000 && a < 0x01C23000) || (a >= 0x01E28000 && a < 0x01E29000)) {   /* I2C, no device */
         uint32_t off = a & 0xFFF;
@@ -1147,8 +928,7 @@ static uint32_t mmio_read(c6x_sys *s, uint32_t addr, int size)
     } else if ((a >= 0x01D00000 && a < 0x01D01000) || (a >= 0x01D02000 && a < 0x01D03000)) { /* McASP0 */
         asp_sync(s);
         uint32_t off = a - 0x01D00000;
-        if (a >= 0x01D02000 && g_sys_c66) v = af_read(s);
-        else if (a >= 0x01D02000) {                     /* data port: serializers in order */
+        if (a >= 0x01D02000) {                     /* data port: serializers in order */
             v = s->asp.rq[s->asp.rq_pos < s->asp.rq_n ? s->asp.rq_pos : s->asp.rq_n - 1];
             if (++s->asp.rq_pos >= s->asp.rq_n) s->asp.rdata = 0;
         }
@@ -1232,20 +1012,10 @@ uint32_t sys_readback32(c6x_sys *s, uint32_t addr)
 
 static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
 {
-    if (g_sys_c66 && addr >= 0x01D10000u && addr < 0x01D18000u) addr = addr - 0x01D10000u + 0x01C00000u;   /* DSP1 EDMA3 */
-    if (g_sys_c66) addr = g11_mcasp_map(addr);
     uint32_t a = addr & ~3u;
     mmio_stat *m = stat_for(s, a);
     m->writes++;
     m->last = val;
-    if (g_sys_c66 && a >= 0x20000000u) {                 /* AM5708 peripherals; byte / half writes merge */
-        if (size != 4) {
-            uint32_t old = am57_read(s, a), sh = 8 * (addr & 3), mk = (size == 2 ? 0xFFFFu : 0xFFu) << sh;
-            val = (old & ~mk) | ((val << sh) & mk);
-        }
-        am57_write(s, a, val);
-        return;
-    }
     if (a >= 0xB0000000u && a < 0xB0000040u) {          /* EMIFB SDRAM controller */
         s->emifb[(a >> 2) & 15] = val;
         sys_update_clocks(s);
@@ -1379,20 +1149,10 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
         else if (off == 0xA0) R(0x01D04044) = (R(0x01D04044) & ~0xFF00u) | (val & 0xFF00u);
         return;
     }
-    if (g_sys_c66 && a >= 0x01D01000 && a < 0x01D01100) {   /* McASP AFIFO registers (g11) */
-        R(a) = val;
-        if (getenv("C6X_AFLOG")) fprintf(stderr, "AFIFO %08X = %08X wn=%d rn=%d\n", a, val, af.wn, af.rn);
-        if ((a == 0x01D01000 || a == 0x01D01008) && !(val & 0x10000)) {
-            if (a == 0x01D01000) af.wn = af.wh = 0; else af.rn = af.rh = 0;
-        }
-        af_pump(s);
-        return;
-    }
     if ((a >= 0x01D00000 && a < 0x01D01000) || (a >= 0x01D02000 && a < 0x01D03000)) {
         asp_sync(s);
         if (a == 0x01D00044u && val == 0) { s->hw_mcasp_seen = 1; if (s->cpu.cache) s->cpu.cache->hw_mcasp_seen = 1; }
         uint32_t off = a - 0x01D00000;
-        if (a >= 0x01D02000 && g_sys_c66) { af_write(s, val); return; }
         if (a >= 0x01D02000 || (off >= 0x200 && off < 0x240)) { s->asp.xbuf = val; s->asp.xdata = 0; R(a) = val; return; }
         if (off == 0xC0 || off == 0x80) { R(a) &= ~val; return; }     /* status: write 1 to clear */
         uint32_t oldx = R(ASP + 0xA0);
@@ -1428,8 +1188,6 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
                     for (int p = 0; p < 32; p++) if (ch & (1u << p))
                         fprintf(s->gpiolf, "   pin %d -> %u\n", k * 32 + p, (s->gpio_out[k] >> p) & 1u);
                 }
-                if (s->msp && k == 2 && ((ob ^ s->gpio_out[2]) & (1u << 29)) && (s->gpio_out[2] & (1u << 29)) && s->fl_active)
-                    flash_end(s);                  /* MS+ flash CS GPIO 93 high ends the command */
                 if ((before ^ s->gpio_out[1]) & (1u << 10)) {
                     s->spi1_idx = 0;   /* ADC CS (GPIO 42) edge */
                     if (s->adcf)
@@ -1471,17 +1229,8 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
                 adcv = s->a3_knob[ch];
             }
             uint8_t v8 = s->spi1_idx == 0 ? (uint8_t)(adcv >> 3) : (uint8_t)((adcv & 7) << 5);
-            if (s->spi1_lcd) {                /* MS+ / G1 FOUR SPI1 = display (CS 91, C/D 92) or flash (CS 93) */
-                uint8_t b = (uint8_t)val;
-                s->msp_flash_word = 0;
-                if (gpio_bit(s, 91) == 0 && !((R(0x01E26010u + 0x28u * 2u) >> 27) & 1)) { msp_lcd_byte(s, b, gpio_bit(s, 92)); v8 = 0xFF; }   /* CS 91 low and an output */
-                else if (!(R(0x01E12050 + 4u * ((val >> 24) & 3u)) & 0x1F)) v8 = 0xFF;   /* CHARLEN 0: no clocks (the MS+ BOOT selects FMT0 = 0 between phases) */
-                else if (s->msp && msp_flash_sel(s, val)) {
-                    s->fl_active = 1; s->msp_flash_word = 1; v8 = flash_byte(s, b);
-                    { static int dbg = -1; if (dbg < 0) dbg = getenv("C6X_FLASHCMDLOG") != NULL;
-                      if (dbg && s->fl_n <= 24 && s->fl_cmd != 0x05) fprintf(stderr, "  fl1 tx=%02X rx=%02X n=%d pc=%08X dat1=%08X sz=%d\n", b, v8, s->fl_n, s->cpu.cr[CR_PCE1], val, size); }
-                }
-                else v8 = 0xFF;
+            if (s->spi1_lcd) {                /* G1 FOUR: SPI1 has no ADC (CS 90 device not modelled) */
+                v8 = 0xFF;
             } else
             s->spi1_idx = (s->spi1_idx + 1) & 1;
             s->spi1_buf = v8;
@@ -1493,10 +1242,6 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
                 uint64_t bits = (fmt & 0x1F) ? (fmt & 0x1F) : 8;
                 uint64_t ps = ((fmt >> 8) & 0xFF) + 1;
                 uint64_t dur = (bits + ((fmt >> 24) & 0x3F) + 2) * ps * 2;
-                if (s->msp && s->msp_flash_word) {   /* as spi0_slow, for MS+ flash words */
-                    static int env = -2; if (env == -2) { const char *e = getenv("C6X_SPI1_SLOW"); env = e ? atoi(e) : -1; }
-                    dur *= (uint64_t)(env > 0 ? env : s->spi0_slow > 0 ? s->spi0_slow : 1);
-                }
                 uint64_t now = cpu_now(&s->cpu);
                 s->spi1_start = s->spi1_done > now ? s->spi1_done : now;
                 s->spi1_done = s->spi1_start + dur;
@@ -1536,7 +1281,7 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
             if (s->g3n_spi0 && (R(0x01C41020) & ~was & 1) && s->fl_active) flash_end(s);   /* SCS0 high: command ends */
             return;
         }
-        if (off == 0x3C && s->g3n_spi0 && !(R(0x01C41004) & (1u << 24))) return;   /* as on msp: SPIEN = 0, no word goes out */
+        if (off == 0x3C && s->g3n_spi0 && !(R(0x01C41004) & (1u << 24))) return;   /* SPIEN = 0: no word goes out */
         if (off == 0x3C) spi0_xfer(s, val);
         else if (off == 0x38) spi0_xfer(s, (R(0x01C4103C) & 0xFFFF0000u) | (val & 0xFFFF));
         else if (off == 0x08 || off == 0x04) spi0_dma_pump(s);
@@ -1548,21 +1293,12 @@ static void mmio_write(c6x_sys *s, uint32_t addr, int size, uint32_t val)
 }
 
 /* ---------------- setup ---------------- */
-int g_sys_c66 = 0;              /* C66x memory map (board g11), set before sys_create */
 uint32_t g_sys_sdram_mb = 8;   /* SDRAM size before sys_create (-sdram; G3n/B3n/G5n: 16) */
 
 c6x_sys *sys_create(void)
 {
     c6x_sys *s = calloc(1, sizeof *s);
     mem_init(&s->mem);
-    if (g_sys_c66) {   /* local, AM5708 DSP1 (C66x): local L2 288 KB, L1P / L1D 32 KB, DDR window as the firmware is linked */
-        mem_add_ram(&s->mem, "L2", 0x40800000, 288 * 1024, 0x00800000);
-        mem_add_ram(&s->mem, "L1P", 0x40E00000, 32 * 1024, 0x00E00000);
-        mem_add_ram(&s->mem, "L1D", 0x40F00000, 32 * 1024, 0x00F00000);
-        mem_add_ram(&s->mem, "DDR", 0x90000000, g_sys_sdram_mb * 1024u * 1024u, 0);
-        mem_add_ram(&s->mem, "IOBUFS", 0x80000000, 0x5A00000, 0);   /* resource table devmem DSP_MEM_IOBUFS */
-        mem_add_ram(&s->mem, "VRING", 0xA0000000, 0x100000, 0);     /* resource table devmem DSP_MEM_IPC_VRING */
-    } else {
     mem_add_ram(&s->mem, "L2", 0x11800000, 256 * 1024, 0x00800000);
     mem_add_ram(&s->mem, "L1P", 0x11E00000, 32 * 1024, 0x00E00000);
     mem_add_ram(&s->mem, "L1D", 0x11F00000, 32 * 1024, 0x00F00000);
@@ -1571,7 +1307,6 @@ c6x_sys *sys_create(void)
     mem_add_ram(&s->mem, "SDRAM", 0xC0000000, sd, 0);
     mem_mirror(&s->mem, 0xC0000000, sd, 0xC0000000u + sd, 0x20000000u - sd);
     mem_add_ram(&s->mem, "DSPROM", 0x11700000, 1024 * 1024, 0);
-    }
     s->mmio = calloc(MMIO_SIZE / 4, 4);
     s->mem.mmio_read = mmio_read;
     s->mem.mmio_write = mmio_write;
@@ -1682,47 +1417,6 @@ int sys_load_ais(c6x_sys *s, const char *path)
     }
     uint8_t *d = read_file(path, &len);
     if (!d) return -1;
-    if (len > 4 && d[0] == 0x7F && d[1] == 'E' && d[2] == 'L' && d[3] == 'F') {   /* an ELF (G11 DSP_C66x.out) */
-        elf_info ei;
-        int er = elf_load(&s->mem, d, len, &ei);
-        free(d);
-        if (er) return er;
-        s->elf = ei;
-        cpu_reset(&s->cpu, ei.entry);
-        if (g_sys_c66 && mem_rd(&s->mem, 0x90000000, 4) == 1) {   /* host stub: remoteproc sets every vdev to DRIVER_OK */
-            uint32_t num = mem_rd(&s->mem, 0x90000004, 4);
-            for (uint32_t k = 0; k < num && k < 64; k++) {
-                uint32_t o = 0x90000000 + mem_rd(&s->mem, 0x90000010 + 4 * k, 4);
-                if (mem_rd(&s->mem, o, 4) == 3) {
-                    mem_wr(&s->mem, o + 24, 1, 7);
-                    /* host stub, as the TI Linux remoteproc + virtio_rpmsg: each vring.da is rewritten with the physical
-                       address (DSP maps it back through devmem DSP_MEM_IPC_VRING, PA 0x99000000 -> DA 0xA0000000);
-                       vring 0 (host receive) gets 256 buffers of 512 bytes, desc.addr physical too. */
-                    uint32_t nv = mem_rd(&s->mem, o + 25, 1);
-                    for (uint32_t v = 0; v < nv && v < 4; v++) {
-                        uint32_t vr = o + 28 + 20 * v, da = mem_rd(&s->mem, vr, 4), nr = mem_rd(&s->mem, vr + 8, 4);
-                        if (da < 0xA0000000u || da >= 0xA0100000u || !nr || nr > 1024) continue;
-                        mem_wr(&s->mem, vr, 4, da - 0xA0000000u + 0x99000000u);
-                        if (v == 0) {
-                            uint32_t avail = da + 16 * nr, pbuf = 0x99008000u;
-                            for (uint32_t i = 0; i < nr; i++) {
-                                mem_wr(&s->mem, da + 16 * i, 4, pbuf + 512 * i);
-                                mem_wr(&s->mem, da + 16 * i + 4, 4, 0);
-                                mem_wr(&s->mem, da + 16 * i + 8, 4, 512);
-                                mem_wr(&s->mem, da + 16 * i + 12, 4, 2);          /* VRING_DESC_F_WRITE */
-                                mem_wr(&s->mem, avail + 4 + 2 * i, 2, i);
-                            }
-                            mem_wr(&s->mem, avail + 2, 2, nr);
-                        }
-                        fprintf(stderr, "g11: vring %u at DA %08X (PA %08X), %u entries%s\n", v, da, da - 0xA0000000u + 0x99000000u, nr,
-                                v == 0 ? ", host receive buffers posted" : "");
-                    }
-                    fprintf(stderr, "g11: vdev id %u at %08X: status DRIVER_OK\n", mem_rd(&s->mem, o + 4, 4), o);
-                }
-            }
-        }
-        return 0;
-    }
     int r = ais_load(&s->mem, d, len, &info, 0);
     free(d);
     if (r) return r;
@@ -2056,7 +1750,6 @@ uint64_t sys_run(c6x_sys *s, uint64_t cycles)
     c6x_cpu *c = &s->cpu;
     uint64_t start = cpu_now(c), end = start + cycles;
     c->bp_hit = 0;
-    if (g_sys_c66) { am57_tick(s); g11_spi_dma_pump(s); }
     if (!s->next_event) sys_schedule(s);
     {   /* McASP1 (G1 FOUR) DMA requests at the slot rate while its serializers run: RX event 2, TX event 3.
            Data ports read 0, written data is dropped (no audio out of McASP1 yet). */
@@ -2073,17 +1766,6 @@ uint64_t sys_run(c6x_sys *s, uint64_t cycles)
             }
             s->asp1_last += (uint64_t)((double)n * per);
         } else s->asp1_last = 0;
-    }
-    if (s->g3_uart) {                         /* G3 panel bridge: every 10 ms one 0x82 frame per channel 0..2 */
-        uint64_t now = cpu_now(c), per = (uint64_t)(s->cpu_hz / 100);
-        if (now - s->u2_last >= per) {
-            s->u2_last = now;
-            for (int ch = 0; ch < 3 && s->u2_n < 240; ch++) {
-                uint32_t v10 = s->g3_adc[ch] & 1023;
-                uint8_t f[4] = { 0x82, (uint8_t)ch, (uint8_t)((v10 >> 7) & 7), (uint8_t)(v10 & 127) };
-                for (int k = 0; k < 4; k++) { s->u2_q[(s->u2_head + s->u2_n) & 255] = f[k]; s->u2_n++; }
-            }
-        }
     }
     if (s->spi_dma_pending) {                 /* SPI DMA requests seen during the last slice */
         int p = s->spi_dma_pending; s->spi_dma_pending = 0;

@@ -1010,43 +1010,6 @@ void exec_insn(c6x_cpu *c, const c6x_insn *in)
 
     /* ---------- double precision ---------- */
     case S_ADDDP: W64(c, in, 2, ud_of(d_of(V64(0)) + d_of(V64(1)))); return;
-    /* local, C66x (G11): F* are the C66x encodings of the same IEEE operations */
-    case S_FADDSP: W(c, in, 2, u_of(f_of(V(0)) + f_of(V(1)))); return;
-    case S_FSUBSP: W(c, in, 2, u_of(f_of(V(0)) - f_of(V(1)))); return;
-    case S_FADDDP: W64(c, in, 2, ud_of(d_of(V64(0)) + d_of(V64(1)))); return;
-    case S_FSUBDP: W64(c, in, 2, ud_of(d_of(V64(0)) - d_of(V64(1)))); return;
-    case S_FMPYDP: W64(c, in, 2, ud_of(d_of(V64(0)) * d_of(V64(1)))); return;
-    case S_DADD: {   /* 2-way 32-bit add; the const form adds scst5 to both halves */
-        u64 b = V64(1);
-        u32 alo, ahi;
-        if (OP(0)->kind == OPK_IMM) alo = ahi = (u32)OP(0)->imm; else { u64 a = V64(0); alo = (u32)a; ahi = (u32)(a >> 32); }
-        W64(c, in, 2, ((u64)(u32)((u32)(b >> 32) + ahi) << 32) | (u32)((u32)b + alo));
-        return;
-    }
-    case S_DSADD: {
-        u64 a = V64(0), b = V64(1);
-        u32 lo = (u32)sat32(c, (i64)(i32)a + (i32)b), hi = (u32)sat32(c, (i64)(i32)(a >> 32) + (i32)(b >> 32));
-        W64(c, in, 2, ((u64)hi << 32) | lo);
-        return;
-    }
-    case S_DINTSP: {
-        u64 a = V64(0);
-        W64(c, in, 1, ((u64)u_of((float)(i32)(a >> 32)) << 32) | u_of((float)(i32)a));
-        return;
-    }
-    case S_DAND: case S_DOR: case S_DXOR: {   /* 64-bit logic; scst5 sign-extends to 64 bits */
-        u64 a = OP(0)->kind == OPK_IMM ? (u64)(i64)OP(0)->imm : V64(0), b = V64(1);
-        uint16_t s = opc_sem[in->opc];
-        W64(c, in, 2, s == S_DAND ? a & b : s == S_DOR ? a | b : a ^ b);
-        return;
-    }
-    case S_DADDSP: case S_DMPYSP: {
-        u64 a = V64(0), b = V64(1);
-        float l0 = f_of((u32)a), h0 = f_of((u32)(a >> 32)), l1 = f_of((u32)b), h1 = f_of((u32)(b >> 32));
-        float lo = opc_sem[in->opc] == S_DADDSP ? l0 + l1 : l0 * l1, hi = opc_sem[in->opc] == S_DADDSP ? h0 + h1 : h0 * h1;
-        W64(c, in, 2, ((u64)u_of(hi) << 32) | u_of(lo));
-        return;
-    }
     case S_SUBDP: W64(c, in, 2, ud_of(d_of(V64(0)) - d_of(V64(1)))); return;
     case S_MPYDP: W64(c, in, 2, ud_of(d_of(V64(0)) * d_of(V64(1)))); return;
     case S_MPYSPDP: W64(c, in, 2, ud_of((double)f_of(V(0)) * d_of(V64(1)))); return;

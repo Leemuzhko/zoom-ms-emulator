@@ -8,13 +8,13 @@ cd /d "%~dp0"
 if not exist build mkdir build
 set CF=/nologo /O2 /GL /GS- /std:c11 /experimental:c11atomics /Iopcode /FI"%~dp0msvc_shim.h" /Fobuild\
 set CORE=cpu.c exec.c decode.c mem.c ais.c cache.c
-set SYS=sys.c usb.c elf.c am57.c
+set SYS=sys.c usb.c
 set ERR=0
 call :one c6xboot tools\boot.c zdl.c %CORE% %SYS%
-call :one c6xzdl tools\zdlstand.c zdl.c %CORE% %SYS%
-call :one c6xtest tools\ctest.c %CORE% %SYS%
-call :one c6xrun tools\c6xrun.c %CORE% %SYS%
-call :one c6xdoom tools\doomrun.c %CORE% %SYS%
+call :one c6xzdl tools\zdlstand.c zdl.c elf.c %CORE% %SYS%
+call :one c6xtest tools\ctest.c elf.c %CORE% %SYS%
+call :one c6xrun tools\c6xrun.c elf.c %CORE% %SYS%
+call :one c6xdoom tools\doomrun.c elf.c %CORE% %SYS%
 call :one c6xdis tools\dis.c %CORE% %SYS%
 call :one aisinfo tools\aisinfo.c %CORE% %SYS%
 exit /b %ERR%

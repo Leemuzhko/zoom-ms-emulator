@@ -14,7 +14,7 @@ English: [README.en.md](README.en.md).
 
 **Как пользоваться — пошагово в [HOWTO.md](HOWTO.md).** Здесь — устройство и точность. Если что-то не работает — раздел 13 в HOWTO.
 
-**Другие педали** (A3, MS+, G3n, G3, G1 FOUR, G11) и новые инструменты (`c6xrun`, окно, `pedal.py`) — в [PEDALS.md](PEDALS.md).
+**Другие педали** (A3, G3n, G1 FOUR) и новые инструменты (`c6xrun`, окно, `pedal.py`) — в [PEDALS.md](PEDALS.md).
 
 ## Что умеет
 

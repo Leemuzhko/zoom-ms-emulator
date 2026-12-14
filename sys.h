@@ -8,7 +8,6 @@
 #include "usb.h"
 #include "mem.h"
 #include "ais.h"
-#include "elf.h"
 
 #define MMIO_BASE 0x01800000u
 #define MMIO_SIZE 0x00800000u
@@ -88,8 +87,8 @@ typedef struct c6x_sys {
     uint32_t timer_hz;
     uint32_t emifb[16];       /* EMIFB SDRAM controller 0xB0000000.. (SDCR 08, SDRCR 0C, SDTIMR 10, SDTIMR2 14) */
     void (*on_clock)(struct c6x_sys *, uint64_t now, double ratio);  /* core clock changed: rescale later events */
-    int clock_changes;
-    uint32_t clk_log_hz, clk_log_emif;   /* last clock reported on stderr */        /* run-time core clock changes (PLL bypass / relock) */
+    int clock_changes;        /* run-time core clock changes (PLL bypass / relock) */
+    uint32_t clk_log_hz, clk_log_emif;   /* last clock reported on stderr */
     uint64_t wall_cyc;        /* cycle of the last clock change ... */
     double wall_s;            /* ... and the wall time then, seconds */
     double emif_force;        /* -emif: SDRAM clock in MHz instead of the computed one (0 = computed) */
@@ -105,26 +104,16 @@ typedef struct c6x_sys {
     int lcd_nunits, lcd_unit_pages, lcd_unit_cs[4], lcd_cur;
     uint8_t lcd_uvram[4][8][132], lcd_ust[4][3];
     char board[16];
-    int spi0_slow;
-    /* MS+ (board msp): flash and a 160 x 128 display on SPI1 */
-    int msp;
+    int spi0_slow;            /* SPI0 word time factor (board), 0 = 1 */
     int g3n_spi0;             /* SPI0 flash rules of G3n (SPIPC / GPIO 84 CS, SPIEN, CER read-only) */
-    int spi1_lcd;             /* display on SPI1, CS 91, C/D 92 (MS+, G1 FOUR) */
+    int spi1_lcd;             /* SPI1 rules of G1 FOUR (CS 91 / 90, DFSEL, SPIEN, SPI1 DMA) */
     int a3;
     uint32_t i2c_log_n;       /* I2C STARTs seen (the I2C model completes every transfer at once, no device) */
     uint32_t a3_knob[8];      /* A3 knob values by mux code, 0..255 */
     uint32_t spi1_dat1;
-    int msp_flash_word;
-    int fl_fast_dummy;
     int spi_dma_pending;
-    uint64_t asp1_last;
-    int g3_uart;              /* G3 UART2 panel bridge model */
-    uint8_t u2_q[256]; int u2_head, u2_n; uint64_t u2_last; uint32_t g3_adc[3];       /* McASP1 slot clock */
+    uint64_t asp1_last;       /* McASP1 slot clock */
     int spi1_dma_writing, spi0_dma_writing;      /* bit 0 SPI0, bit 1 SPI1 DMA request to serve */
-    uint8_t flash_jedec[3];
-    uint8_t msp_vram[16][160];
-    int msp_ext, msp_cmd, msp_argn, msp_write;
-    int msp_c0, msp_c1, msp_p0, msp_p1, msp_col, msp_page;            /* SPI0 word time factor (board), 0 = 1 */
     uint8_t lcd_page, lcd_col_hi, lcd_col_lo, lcd_contrast_pending, lcd_contrast;
     uint32_t lcd_cmds, lcd_data;
     int lcd_dc_pin;           /* GPIO pin number used for D/C (-1 unknown) */
@@ -219,13 +208,10 @@ typedef struct c6x_sys {
     c6x_cache cache;              /* timing model; attached to cpu.cache unless -nocache */
     c6x_usb usb;                  /* USB0 + scripted host (-usb) */
     ais_info boot_info_flash;     /* info from the -bootflash AIS parse */
-    void *am57;            /* AM5708 peripheral state (board g11) */
-    elf_info elf;          /* symbols of an ELF image (board g11) */
 } c6x_sys;
 
 extern uint32_t g_sys_sdram_mb;
-extern int g_sys_c66;
-/* board description (-board): ms (MS-50G / 60B / 70CDR, default), a3, g3n (G3n / G3Xn / B3n) */
+/* board description (-board): ms (MS-50G / 60B / 70CDR, default), a3, g3n (G3n / G3Xn / B3n), g1four */
 int sys_board_sdram_mb(const char *name);     /* SDRAM before sys_create; 0 = unknown board */
 int sys_set_board(c6x_sys *s, const char *name);
 /* the visible screen as 1-bit pixels (1 = dark), all displays side by side; returns 0 */

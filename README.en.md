@@ -14,7 +14,7 @@ mode of the same emulator. The effect ABI and the ZDL format were documented by 
 
 **How to use it, step by step: [HOWTO.en.md](HOWTO.en.md).** This file covers the design and accuracy. If something does not work, see section 13 in HOWTO.
 
-**Other pedals** (A3, MS+, G3n, G3, G1 FOUR, G11) and the new tools (`c6xrun`, window, `pedal.py`) are in [PEDALS.en.md](PEDALS.en.md).
+**Other pedals** (A3, G3n, G1 FOUR) and the new tools (`c6xrun`, window, `pedal.py`) are in [PEDALS.en.md](PEDALS.en.md).
 
 ## Features
 
