@@ -683,7 +683,7 @@ int main(int argc, char **argv)
             double ms; unsigned sl, pa, va;
             if (sscanf(argv[++i], "%lf:%u:%u:%u", &ms, &sl, &pa, &va) == 4 && sl < 6 && pa <= 9) {
                 float f = (float)va / 100.0f; uint32_t bits; memcpy(&bits, &f, 4);
-                g_setparams[g_nsetparams].at = (uint64_t)(ms * 1000.0); /* wall ms, converted at apply time */
+                g_setparams[g_nsetparams].at = (uint64_t)(ms + 0.5); /* wall ms; compared to sys_wall()*1000 */
                 g_setparams[g_nsetparams].slot = sl; g_setparams[g_nsetparams].param = pa;
                 g_setparams[g_nsetparams].bits = bits; g_nsetparams++;
             } else fprintf(stderr, "-setparam: expected MS:SLOT:PARAM:VAL (0..5,0..9,0..100)\n");
