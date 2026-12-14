@@ -25,6 +25,9 @@ Fixes to shared code found on the way:
   SPI0/SPI1 with DMAREQEN raise events 14/15 and 18/19.
 - Flash JEDEC capacity follows its size; flash select by GPIO 84 (PINMUX7 = 8), GPIO 84 going high ends the command.
 - Several displays on SPI selected by GPIO; `-lcd` draws them side by side.
+- USB cable detect GPIO 78 (boards `ms`, `a3`): 1 = cable connected; the level follows the host (`-usb`, `-sysex`),
+  0 without a host. The stock MS-70CDR 2.10 starts USB on a 0 → 1 edge and stops it on 1 → 0 (emulator result);
+  the A3 reads 1 on USB. `-gpio MS:PIN=V` sets an input level at time MS (plug / pull the cable).
 - `CLOCK:` on stderr at every clock change; `C6X_FLASHCMDLOG=1` prints the flash commands.
 
 ## Core
@@ -43,5 +46,5 @@ Fixes to shared code found on the way:
 - `tools/gui.py --board ms|a3|g3n -- <c6xboot arguments>`: a window with the screen, keys, encoders, LEDs.
 - `tools/pedal.py`: control by names from `tools/boards/<board>.json` for scripts, all times are pedal time:
   `press`, `turn`, `knob`, `switch`, `sysex`, `wait`, `snap`.
-- `-poke MS:ADDR:VAL`; `C6X_BPFROM=SECONDS` and `C6X_BPTRACE=N` for breakpoints; `C6X_DUMPREG`, `C6X_CALLDUMP`.
+- `-gpio MS:PIN=V`, `-poke MS:ADDR:VAL`; `C6X_BPFROM=SECONDS` and `C6X_BPTRACE=N` for breakpoints; `C6X_DUMPREG`, `C6X_CALLDUMP`.
 - `b.cmd`: builds all tools with MSVC (Windows without zig).

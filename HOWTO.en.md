@@ -148,6 +148,7 @@ USB-MIDI over bulk OUT 03 and IN 84. Everything the pedal sends is printed as
 | `-usb` | connect the host | |
 | `-usbwav FILE` | capture UAC isochronous IN to WAV (44.1 kHz, 16-bit stereo; implies `-usb`) | `-usbwav uac.wav` |
 | `-sysex MS:HEX` | send a message at MS (implies `-usb`) | `-sysex 4000:F07E000601F7` |
+| `-gpio MS:PIN=V` | input PIN level at MS; GPIO 78 is the cable detect: 1 = connected (`-usb` sets 1, 0 without a host) | `-gpio 4000:78=1` |
 | `-midifile FILE` | script: lines `MS HEX` or `w HEX` (send after pedal reply) | see below |
 | `-saveflash FILE` | save the 4 MB flash after the run | `-saveflash after.bin` |
 

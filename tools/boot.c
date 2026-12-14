@@ -70,6 +70,7 @@
      -audioload          measure cycles in the L2 ZDL audio dispatcher (after 3 s)
      -watch ADDR:VAL     log (and stop) when the 32-bit word at ADDR equals VAL
      -poke MS:ADDR:VAL   write a 32-bit word at pedal time MS (diagnostic stand-in for an input not modelled)
+     -gpio MS:PIN=V      set input pin PIN to V at pedal time MS (cable detect, straps; edges raise GPIO events)
      -mmiohist           summarize mmio.txt by register address (use with -m)
      -regtrace FILE      log every register write: cycle, reg, old->new, PC (regtrace file)
      -brtrace FILE       log every branch: cycle, from, to, kind (imm/irp/nrp)
@@ -133,6 +134,8 @@ static int g_cachepen[4] = { -1, -1, -1, -1 };  /* -cachepen overrides: 1D->2SRA
 static FILE *callf;                       /* -call */
 static struct { uint64_t at; uint32_t addr, val; } g_pokes[16];   /* -poke */
 static int g_npokes;
+static struct { uint64_t at; int pin, val; } g_gpios[16];   /* -gpio */
+static int g_ngpios;
 static FILE *bootlogf;                    /* -bootlog */
 static uint32_t g_calls[16]; static int g_ncalls;
 static uint64_t g_prof_from, g_prof_to;   /* -prof window, CPU cycles */
@@ -785,6 +788,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "-adclog")) s->adcf = fopen("adc_trace.log", "w");
         else if (!strcmp(a, "-evlog")) s->evf = fopen("ev_trace.log", "w");
         else if (!strcmp(a, "-q")) quiet = 1;
+        else if (!strcmp(a, "-gpio") && i + 1 < argc && g_ngpios < 16) {   /* -gpio MS:PIN=V sets an input level at pedal time MS */
+            double ms; int pin, v;
+            if (sscanf(argv[++i], "%lf:%d=%d", &ms, &pin, &v) == 3) { g_gpios[g_ngpios].at = (uint64_t)(ms * g_cyc_per_ms) + 1; g_gpios[g_ngpios].pin = pin; g_gpios[g_ngpios].val = v; g_ngpios++; }
+        }
         else if (!strcmp(a, "-poke") && i + 1 < argc && g_npokes < 16) {   /* -poke MS:ADDR:VAL writes a word at pedal time MS */
             double ms; unsigned ad, v;
             if (sscanf(argv[++i], "%lf:%x:%x", &ms, &ad, &v) == 3) { g_pokes[g_npokes].at = (uint64_t)(ms * g_cyc_per_ms); g_pokes[g_npokes].addr = ad; g_pokes[g_npokes].val = v; g_npokes++; }
@@ -832,8 +839,6 @@ int main(int argc, char **argv)
             s->asp.gen_freq = atof(argv[++i]);
             s->asp.gen_amp = atof(argv[++i]);
         } else if (!strcmp(a, "-usb")) {
-            /* cable detect GPIO 78 on A3: high = connected (board ms keeps the upstream input level) */
-            if (!strcmp(s->board, "a3")) s->gpio_in[78 >> 5] |= 1u << (78 & 31);
             usb_init(s);
         } else if (!strcmp(a, "-winhost")) {
             if (!s->usb.enabled) usb_init(s);
@@ -1170,6 +1175,13 @@ int main(int argc, char **argv)
     s->on_clock = on_clock;
     g_total = MS(secs * 1000);
     if (g_zdl_file && g_zdl_patch_at <= 0) { g_zdl_patch_at = 3.5; }
+    if (!s->board[0] || !strcmp(s->board, "ms") || !strcmp(s->board, "a3")) {
+        /* USB cable detect GPIO 78: 1 = connected, so it follows the host (-usb, -sysex, ...). The stock
+           MS-70CDR 2.10 starts USB on 0 -> 1 and stops it on 1 -> 0 (emulator result); the A3 reads 1 on USB.
+           -gpio MS:78=V plugs or pulls the cable during a run. */
+        if (s->usb.enabled) s->gpio_in[78 >> 5] |= 1u << (78 & 31);
+        else s->gpio_in[78 >> 5] &= ~(1u << (78 & 31));
+    }
     uint64_t live_next = 0;
     if (g_live) { g_total = UINT64_MAX / 16; live_start(); }   /* clock changes rescale g_total: keep headroom */
     if (g_staleicode) {
@@ -1226,6 +1238,12 @@ int main(int argc, char **argv)
         }
         for (int k = 0; k < nsnaps; k++)
             if (snaps[k].at && cpu_now(&s->cpu) >= snaps[k].at) { sys_lcd_dump_png(s, snaps[k].file, 3); snaps[k].at = 0; }
+        for (int k = 0; k < g_ngpios; k++)
+            if (g_gpios[k].at && cpu_now(&s->cpu) >= g_gpios[k].at) {
+                sys_gpio_input(s, g_gpios[k].pin, g_gpios[k].val);
+                fprintf(stderr, "gpio %.1f ms: GPIO %d = %d\n", cpu_now(&s->cpu) / g_cyc_per_ms, g_gpios[k].pin, g_gpios[k].val);
+                g_gpios[k].at = 0;
+            }
         for (int k = 0; k < g_npokes; k++)
             if (g_pokes[k].at && cpu_now(&s->cpu) >= g_pokes[k].at) {
                 mem_wr(&s->mem, g_pokes[k].addr, 4, g_pokes[k].val);

@@ -25,6 +25,9 @@ English: [PEDALS.en.md](PEDALS.en.md).
   SPI0/SPI1 с DMAREQEN выдают события 14/15 и 18/19.
 - Ёмкость JEDEC флеша по её размеру; выбор флеша по GPIO 84 (PINMUX7 = 8), подъём GPIO 84 завершает команду.
 - Несколько дисплеев на SPI с выбором по GPIO; `-lcd` рисует их рядом.
+- Детект USB-кабеля GPIO 78 (платы `ms`, `a3`): 1 = кабель подключён, уровень следует за хостом (`-usb`, `-sysex`),
+  без хоста — 0. Стоковый MS-70CDR 2.10 включает USB по фронту 0 → 1 и выключает по 1 → 0 (результат эмулятора);
+  на A3 при USB читается 1. `-gpio MS:PIN=V` меняет уровень входа в момент MS (вставить / вынуть кабель).
 - `CLOCK:` в stderr при каждой смене частоты; `C6X_FLASHCMDLOG=1` печатает команды флеша.
 
 ## Ядро
@@ -43,5 +46,5 @@ English: [PEDALS.en.md](PEDALS.en.md).
 - `tools/gui.py --board ms|a3|g3n -- <аргументы c6xboot>`: окно с экраном, клавишами, энкодерами, LED.
 - `tools/pedal.py`: управление по именам из `tools/boards/<board>.json` для скриптов, всё время — время педали:
   `press`, `turn`, `knob`, `switch`, `sysex`, `wait`, `snap`.
-- `-poke MS:ADDR:VAL`; `C6X_BPFROM=SECONDS` и `C6X_BPTRACE=N` для точек останова; `C6X_DUMPREG`, `C6X_CALLDUMP`.
+- `-gpio MS:PIN=V`, `-poke MS:ADDR:VAL`; `C6X_BPFROM=SECONDS` и `C6X_BPTRACE=N` для точек останова; `C6X_DUMPREG`, `C6X_CALLDUMP`.
 - `b.cmd`: сборка всех инструментов через MSVC (Windows без zig).
