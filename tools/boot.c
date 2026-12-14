@@ -135,7 +135,6 @@ static uint64_t g_prof_from, g_prof_to;   /* -prof window, CPU cycles */
 static double g_prof_sec0, g_prof_sec1;   /* as entered, for reporting */
 static uint64_t g_prof_samples;
 static uint32_t g_watch_addr, g_watch_val; static int g_watch_on, g_watch_hit;
-static int g_nobox;
 static int g_mmiohist;
 static int g_readback;
 static const char *g_loadflash;
@@ -290,36 +289,6 @@ static void mmio_hist(void)
    overlay: let the OS create its descriptor/ctx/params for the stock effect,
    then overwrite that effect's code with our ZDL relocated to the SAME base.
    The slot table and OS-side descriptor stay untouched and valid. */
-/* Read the coordinate blocks of effectTypeImageInfo from the ZDL payload.
-   Layout: 0x14 picture pointer, 0x18/0x1C header words, 0x20 count,
-   0x24 + 16*k: kid, x, y, knob-info pointer. Only the first three blocks are
-   visible on the Play/edit screens. */
-static void zdl_read_value_boxes(c6x_sys *s, const uint8_t *buf, size_t len)
-{
-    static const uint8_t head[] = {
-        0,0,0,0, 1,0,0,0, 0,0,0,0, 0x80,0,0,0, 0x40,0,0,0
-    };
-    s->ui_box_n = 0;
-    if (g_nobox) return;
-    for (size_t i = 0; i + 212 <= len; i++) {
-        if (memcmp(buf + i, head, sizeof head)) continue;
-        uint32_t cnt = 0;
-        memcpy(&cnt, buf + i + 0x20, 4);
-        for (uint32_t k = 0; k < cnt && k < 3; k++) {
-            uint32_t kid = 0, x = 0, y = 0;
-            memcpy(&kid, buf + i + 0x24 + 16*k, 4);
-            memcpy(&x, buf + i + 0x28 + 16*k, 4);
-            memcpy(&y, buf + i + 0x2C + 16*k, 4);
-            if (!kid || x > 10000 || y > 10000) continue;
-            int n = s->ui_box_n++;
-            s->ui_box_kid[n] = (uint8_t)kid;
-            s->ui_box_x[n] = (uint16_t)x;
-            s->ui_box_y[n] = (uint16_t)y;
-        }
-        return;
-    }
-}
-
 static void install_zdl(c6x_sys *s)
 {
     FILE *f = fopen(g_zdl_file, "rb");
@@ -358,7 +327,6 @@ static void install_zdl(c6x_sys *s)
        Invalidate it the same way the real boot ROM does after a code copy. */
     mem_stale_clear(&s->mem);
     if (s->cpu.cache) cache_invalidate_all(s->cpu.cache);
-    zdl_read_value_boxes(s, buf, (size_t)len);
     const zdl_sym *fn = zdl_audio_func(&z);
     g_zdl_entry = zdl_map(&z, fn->value);
     g_zdl_text_base = base; g_zdl_const_base = cst;
@@ -395,23 +363,7 @@ static void sys_fb_dump(c6x_sys *s, const char *path)
 {
     FILE *f = fopen(path, "wb");
     if (!f) return;
-    for (int p = 0; p < 8; p++) {
-        uint8_t row[128];
-        memcpy(row, s->lcd_vram[p] + 4, 128);
-        for (int k = 0; k < s->ui_box_n; k++) {
-            int bx = s->ui_box_x[k], by = s->ui_box_y[k];
-            for (int y = by; y < by + 15 && y < 64; y++) {
-                if ((y >> 3) != p) continue;
-                for (int x = bx; x < bx + 20 && x < 128; x++) {
-                    int edge = (x == bx || x == bx + 19 || y == by || y == by + 14);
-                    uint8_t mask = (uint8_t)(1u << (y & 7));
-                    if (edge) row[x] |= mask;
-                    else row[x] &= (uint8_t)~mask;
-                }
-            }
-        }
-        fwrite(row, 1, 128, f);
-    }
+    for (int p = 0; p < 8; p++) fwrite(s->lcd_vram[p] + 4, 1, 128, f);
     fclose(f);
 }
 
@@ -828,8 +780,6 @@ int main(int argc, char **argv)
                 g_prof_to = (uint64_t)(t1 * g_cyc_per_ms * 1000.0);
                 g_prof_sec0 = t0; g_prof_sec1 = t1;
             }
-        } else if (!strcmp(a, "-nobox")) {
-            g_nobox = 1;
         } else if (!strcmp(a, "-watch") && i + 1 < argc) {
             if (sscanf(argv[++i], "%x:%x", &g_watch_addr, &g_watch_val) == 2) g_watch_on = 1;
         } else if (!strcmp(a, "-mmiohist")) {

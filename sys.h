@@ -104,12 +104,6 @@ typedef struct c6x_sys {
     uint8_t spi_last[64];
     int spi_nlast;
     int lcd_cs_pin;           /* GPIO pin used as LCD chip select (active low) */
-    /* Value boxes declared by the installed ZDL's effectTypeImageInfo.
-       The firmware draws these on the Play screen; the in-place overlay keeps
-       the OS UI metadata from the stock effect, so c6xboot renders them here. */
-    int ui_box_n;
-    uint8_t ui_box_kid[3];
-    uint16_t ui_box_x[3], ui_box_y[3];
 
     /* SPI0 receive side */
     uint32_t spibuf;
