@@ -291,7 +291,7 @@ python -I tools/overclock.py run/cdr/129_main_OS.bin run/oc360/129_main_OS.bin -
 | `-cachejump` | инвалидация L1D, L2 и L1P сразу после JumpClose включена по умолчанию; `-no-cachejump` отключает | консоль |
 | `-bootflash` | взять AIS из собранной 4 МБ флеши по `0x40000`, а не из аргумента; ближе к пути BIN/136 | консоль |
 | `-hwclose` | hardware-close старт включён по умолчанию: останов без записи SPIFMT0/1, диагностический порог LCD SPI 25 МГц, synthetic native IRQ residue без `DINT`, учёт остаточной периферии boot ROM; `-no-hwclose` отключает. Порог эмулятора, не измеренный предел железа | stderr |
-| `-hwlcdlimit МГЦ` | переопределить диагностический порог LCD SPI для `-hwclose`; по умолчанию 25 МГц | stderr |
+| `-hwlcdlimit МГЦ` | переопределить диагностический порог LCD SPI для `-hwclose`; по умолчанию 50 МГц | stderr |
 | устаревшие вызовы до `v1.1` | `-usbtrace`, `-usblog`, `-midilog`, `-cachelogall`, `-hwclose=0/1`: печатают справку, текущую версию `v1.1` и подсказку по замене вместо ошибки | stderr |
 | `-usbvbus 0..3\|ok\|fault\|sense` | уровень VBUS в битах 4:3 `DEVCTL`: 3/`ok` — VBusValid, 1/`fault` — низкий уровень без перечисления; `sense` — опциональная модель `CFGCHIP2.VBUSSENSE` (бит 16=1 принудительно level 3, бит 16=0 оставляет выбранный уровень); по умолчанию 3 | stdout |
 | `-usbphy` | журнал USB PHY записей и меняющихся чтений `CFGCHIP2`/`PSC1`/`DEVCTL` в `usbphy_log.txt` | stdout |
@@ -724,7 +724,7 @@ overhead, not useful effect work.
 | `-cachejump` | L1D, L2 and L1P invalidation right after JumpClose is on by default; `-no-cachejump` disables it | console |
 | `-bootflash` | parse AIS from the assembled 4 MB flash at `0x40000` instead of the argument file; closer to the BIN/136 path | console |
 | `-hwclose` | hardware-close start is on by default: stop without SPIFMT0/1 writes, diagnostic 25 MHz LCD SPI threshold, synthetic native IRQ residue without `DINT`, model boot-ROM peripheral residue; `-no-hwclose` disables it. This is an emulator threshold, not a measured hardware limit | stderr |
-| `-hwlcdlimit MHZ` | override the diagnostic LCD SPI threshold for `-hwclose`; default 25 MHz | stderr |
+| `-hwlcdlimit MHZ` | override the diagnostic LCD SPI threshold for `-hwclose`; default 50 MHz | stderr |
 | `-romrepaint MS` | synthetic boot-logo repaint period for `-hwclose`; diagnostic parameter, not a hardware fact | stderr |
 | `-bootlog` | capture bootmini checkpoints from uniform LCD frames and log FWIMG copy writes | `boot_log.txt` |
 | `-otacheck FILE A/B` | compare the A/B flash slot with the FWIMG after the run | stdout |

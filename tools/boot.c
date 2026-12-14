@@ -105,7 +105,7 @@
      -flashfault MODE     optional hardware-close SPI flash faults: wp,wip,rx,long,mux
                           wp=ignore WREN, wip=WIP never clears, rx=SPIBUF RX never ready,
                           long=long reads return 0xFF, mux=bad CS writes are dropped
-     -hwlcdlimit MHZ     fatal LCD SCK threshold for -hwclose (default 25, diagnostic only)
+     -hwlcdlimit MHZ     fatal LCD SCK threshold for -hwclose (default 50, diagnostic bracket)
      -romrepaint MS      synthetic boot-logo repaint period for -hwclose (diagnostic only)
      -bootlog            log bootmini checkpoints and FWIMG copy writes to boot_log.txt
      -otacheck FILE A/B  compare flash slot with FWIMG after the run

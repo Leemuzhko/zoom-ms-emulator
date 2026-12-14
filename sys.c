@@ -1316,7 +1316,7 @@ c6x_sys *sys_create(void)
     cache_init(&s->cache, 300, 150);   /* EMIFB clock assumed SYSCLK/2; scales with the PLL */
     s->cpu.cache = &s->cache;
     s->cpu_hz = 300000000;
-    s->hw_lcd_max_mhz = 25.0;    /* provisional bracket: hardware works at 2.02, hangs at 68 MHz */
+    s->hw_lcd_max_mhz = 50.0;    /* bracket: 45.6 MHz works (DU5 5.93), 57/76 MHz fail on hardware */
     s->timer_hz = 24000000;
     s->lcd_dc_pin = 37;
     s->lcd_cs_pin = 91;
