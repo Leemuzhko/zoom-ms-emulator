@@ -296,7 +296,13 @@ static void asp_sync(c6x_sys *s)
         uint64_t whole = (uint64_t)s->asp.frac;
         s->asp.frac -= (double)whole;
         s->asp.next_slot += whole;
+        uint64_t stall0 = s->cpu.cache ? s->cpu.cache->stall : 0;
+        uint64_t cyc0 = cpu_now(&s->cpu);
         asp_slot(s);
+        uint64_t dstall = s->cpu.cache ? (s->cpu.cache->stall - stall0) : 0;
+        if (dstall > s->asp.peak_stall_slot) s->asp.peak_stall_slot = dstall;
+        uint64_t dcyc = cpu_now(&s->cpu) - cyc0;
+        if (dcyc > s->asp.peak_cyc_slot) s->asp.peak_cyc_slot = dcyc;
     }
     busy = 0;
 }

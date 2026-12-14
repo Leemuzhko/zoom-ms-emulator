@@ -127,6 +127,7 @@ static int nbrks;
 static uint64_t g_total;   /* run end in cycles; C6X_BPTRACE moves it */
 static FILE *probef, *wwf;
 static uint64_t ww_from;
+static uint64_t g_peak_slice_stall;
 static FILE *textwatchf;                    /* -textwatch */
 static uint8_t g_twpat[64]; static int g_twpat_len;
 static uint8_t g_twbuf[64]; static int g_twbuf_n;
@@ -1172,6 +1173,7 @@ int main(int argc, char **argv)
         for (int k = 0; k < g_nsetparams; k++) {
             setparam_t *q = &g_setparams[k];
             if (!q->done && (uint64_t)(sys_wall(s) * 1000.0) >= q->at) {
+                g_peak_slice_stall = 0;   /* measure only after knobs were applied */
                 uint32_t st = 0x11F03000u + 212u * q->slot;
                 /* ABI: ctx[0] = state pointer, ctx[1] = params table pointer. */
                 uint32_t par = mem_rd(&s->mem, st + 4, 4);
@@ -1197,7 +1199,10 @@ int main(int argc, char **argv)
             win_c0 = cpu_now(&s->cpu); win_i0 = s->idle_cycles;
             if (g_audioload) { g_audio_t0 = win_c0; g_audio_idle0 = s->idle_cycles; }
         }
+        uint64_t stall_before_run = s->cpu.cache ? s->cpu.cache->stall : 0;
         uint64_t n = sys_run(s, step);
+        uint64_t dstall_run = s->cpu.cache ? (s->cpu.cache->stall - stall_before_run) : 0;
+        if (dstall_run > g_peak_slice_stall) g_peak_slice_stall = dstall_run;
         if (g_live && live_poll(s, &live_next)) break;
         uint32_t pc = s->cpu.pc;
         if (win_c0) {   /* load estimate: PC samples outside the OS idle paths (IDLE, scheduler poll) */
@@ -1273,6 +1278,10 @@ int main(int argc, char **argv)
            cpu_now(&s->cpu) * 1000.0 / s->cpu_hz, s->fl_busy * 1000.0 / s->cpu_hz);
     printf("EDMA: events=%u transfers=%u errors=%u\n", s->edma.events, s->edma.transfers, s->edma.errors);
     printf("AUDIO: frames=%u underruns=%u overruns=%u\n", s->asp.nout / 2, s->asp.underruns, s->asp.overruns);
+    printf("AUDIO: edma_active=%.1f ms, peak slice stall=%llu, peak slot stall=%llu (diagnostic)\n",
+           (double)s->edma_active_cycles * 1000.0 / s->cpu_hz,
+           (unsigned long long)g_peak_slice_stall,
+           (unsigned long long)s->asp.peak_stall_slot);
     if (win_samples)
         printf("DSP load after 3 s: %.1f%% (PC samples outside the OS idle paths; stock 3.10 addresses)\n",
                100.0 * (double)(win_samples - win_idle) / (double)win_samples);

@@ -168,6 +168,7 @@ typedef struct c6x_sys {
         double cyc_per_slot, frac;
         uint32_t slot;               /* slot counter */
         uint32_t underruns, overruns;
+        uint64_t peak_stall_slot, peak_cyc_slot;  /* per-audio-slot maxima */
         int16_t *out; uint32_t nout, capout; /* captured output samples (interleaved L/R, 16-bit) */
         const int16_t *in; uint32_t nin, inpos; /* input samples (interleaved) */
         double gen_freq, gen_amp;    /* sine generator when no input file */
